@@ -326,7 +326,7 @@ function updateText() {
   $("tMissN").textContent = `safety limit ${s.mw[1]} per ${s.mw[2]} ms · now ${s.mw[0]}`;
   $("tFaults").textContent = s.faults;
   $("tFaultsN").textContent = `controller restarts ${s.restarts} · watchdog ${(s.wd / 1000).toFixed(0)} ms`;
-  $("tDet").innerHTML = s.faults ? `${s.det.toFixed(1)}<small>ms</small>` : "-";
+  $("tDet").innerHTML = !s.faults ? "-" : s.det < 0.1 ? "&lt;0.1<small>ms</small>" : `${s.det.toFixed(1)}<small>ms</small>`;
   $("tDetN").textContent = s.faults ? `released ${s.rec.toFixed(0)} ms after fault` : "no fault yet";
   $("tAi").innerHTML = last_ai === null ? "-" : `${Math.round(last_ai)}<small>/s</small>`;
   $("tAiN").textContent = `${last.ai.thr} threads at prio 10 · total ${last.ai.inf.toLocaleString()}`;
@@ -470,8 +470,8 @@ function drawArm() {
   if (!last) return;
   const c = last.ctl, q = c.qm, half = (w - 16) / 2;
   const views = [
-    { title: "Top view", ox: 0, xr: [-60, 260], yr: [-160, 160] },
-    { title: "Side view", ox: half + 16, xr: [-60, 260], yr: [-20, 220] },
+    { title: "Top view", ox: 0, xr: [-20, 200], yr: [-90, 90] },
+    { title: "Side view", ox: half + 16, xr: [-20, 200], yr: [-5, 225] },
   ];
   const nc = c.nogo.c, nr = c.nogo.r;
   views.forEach((v, vi) => {
