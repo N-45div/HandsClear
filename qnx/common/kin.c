@@ -1,0 +1,127 @@
+/* kin.c - arm kinematics, tremor filter and no-go zone. */
+#include <math.h>
+#include <string.h>
+
+#include "kin.h"
+
+#define DEG(x) ((float)((x) * M_PI / 180.0))
+
+void sb_geom_default(sb_geom_t *g)
+{
+    /* Typical small 4-DOF desktop arm; replace with measured values once the
+     * physical arm is assembled. */
+    g->base_h = 70.0f;
+    g->l1 = 90.0f;
+    g->l2 = 90.0f;
+    g->l3 = 50.0f;
+    g->qmin[0] = DEG(-90);  g->qmax[0] = DEG(90);
+    g->qmin[1] = DEG(0);    g->qmax[1] = DEG(150);
+    g->qmin[2] = DEG(-160); g->qmax[2] = DEG(0);
+    g->qmin[3] = DEG(-160); g->qmax[3] = DEG(70);
+    g->z_min = 5.0f;
+}
+
+void sb_fk(const sb_geom_t *g, const float q[SB_NJ], float tip[3])
+{
+    float a1 = q[1];
+    float a2 = q[1] + q[2];
+    float a3 = q[1] + q[2] + q[3];
+    float r = g->l1 * cosf(a1) + g->l2 * cosf(a2) + g->l3 * cosf(a3);
+    float z = g->base_h + g->l1 * sinf(a1) + g->l2 * sinf(a2) + g->l3 * sinf(a3);
+    tip[0] = r * cosf(q[0]);
+    tip[1] = r * sinf(q[0]);
+    tip[2] = z;
+}
+
+static float clampf(float v, float lo, float hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+int sb_ik(const sb_geom_t *g, const float tip[3], float q[SB_NJ])
+{
+    int clamped = 0;
+    float x = tip[0], y = tip[1], z = tip[2];
+
+    if (z < g->z_min) {
+        z = g->z_min;
+        clamped = 1;
+    }
+
+    float r = sqrtf(x * x + y * y);
+    float q0 = atan2f(y, x);
+
+    /* Tool points straight down, so the wrist sits l3 above the tip. */
+    float wr = r;
+    float wz = z + g->l3 - g->base_h;
+
+    float d2 = wr * wr + wz * wz;
+    float D = (d2 - g->l1 * g->l1 - g->l2 * g->l2) / (2.0f * g->l1 * g->l2);
+    if (D > 1.0f)  { D = 1.0f;  clamped = 1; }
+    if (D < -1.0f) { D = -1.0f; clamped = 1; }
+
+    float q2 = -acosf(D);   /* elbow-up solution */
+    float q1 = atan2f(wz, wr) - atan2f(g->l2 * sinf(q2), g->l1 + g->l2 * cosf(q2));
+    float q3 = (float)(-M_PI / 2.0) - q1 - q2;
+
+    float out[SB_NJ] = { q0, q1, q2, q3 };
+    for (int i = 0; i < SB_NJ; i++) {
+        float c = clampf(out[i], g->qmin[i], g->qmax[i]);
+        if (c != out[i]) {
+            clamped = 1;
+        }
+        q[i] = c;
+    }
+    return clamped;
+}
+
+void sb_lpf_init(sb_lpf3_t *f, double fc_hz, double fs_hz, const float init[3])
+{
+    double K = tan(M_PI * fc_hz / fs_hz);
+    double norm = 1.0 / (1.0 + M_SQRT2 * K + K * K);
+    f->b0 = K * K * norm;
+    f->b1 = 2.0 * f->b0;
+    f->b2 = f->b0;
+    f->a1 = 2.0 * (K * K - 1.0) * norm;
+    f->a2 = (1.0 - M_SQRT2 * K + K * K) * norm;
+    sb_lpf_reset(f, init);
+}
+
+void sb_lpf_reset(sb_lpf3_t *f, const float init[3])
+{
+    for (int i = 0; i < 3; i++) {
+        f->x1[i] = f->x2[i] = f->y1[i] = f->y2[i] = init[i];
+    }
+}
+
+void sb_lpf_step(sb_lpf3_t *f, const float in[3], float out[3])
+{
+    for (int i = 0; i < 3; i++) {
+        double x0 = in[i];
+        double y0 = f->b0 * x0 + f->b1 * f->x1[i] + f->b2 * f->x2[i]
+                  - f->a1 * f->y1[i] - f->a2 * f->y2[i];
+        f->x2[i] = f->x1[i];
+        f->x1[i] = x0;
+        f->y2[i] = f->y1[i];
+        f->y1[i] = y0;
+        out[i] = (float)y0;
+    }
+}
+
+int sb_nogo_apply(const float center[3], float radius, float p[3])
+{
+    float d[3] = { p[0] - center[0], p[1] - center[1], p[2] - center[2] };
+    float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (dist >= radius) {
+        return 0;
+    }
+    if (dist < 1e-6f) {
+        /* Exactly at the centre: push straight up, away from tissue. */
+        d[0] = 0.0f; d[1] = 0.0f; d[2] = 1.0f;
+        dist = 1.0f;
+    }
+    for (int i = 0; i < 3; i++) {
+        p[i] = center[i] + d[i] * (radius / dist);
+    }
+    return 1;
+}
