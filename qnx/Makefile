@@ -1,0 +1,47 @@
+# Build the SurgBot QNX programs with the QNX SDP 8.0 toolchain.
+#
+#   source ~/qnx800/qnxsdp-env.sh
+#   make                    # x86_64 (QEMU target)
+#   make ARCH=aarch64le     # Raspberry Pi 5 / ARM targets
+
+ARCH   ?= x86_64
+QCC    ?= qcc
+OUT    := build/$(ARCH)
+
+CFLAGS := -Vgcc_nto$(ARCH) -O2 -g -Wall -Wextra -std=gnu11 -Icommon
+LDLIBS := -lm
+
+COMMON := common/shm.c common/rt.c
+KIN    := common/kin.c
+HDRS   := common/surgbot.h common/kin.h
+
+BINS := $(OUT)/devarm $(OUT)/armctl $(OUT)/safetymon $(OUT)/telemetry $(OUT)/aiload \
+        $(OUT)/vcpu_spin
+
+all: $(BINS)
+
+$(OUT):
+	mkdir -p $@
+
+$(OUT)/devarm: devarm/devarm.c $(COMMON) $(KIN) $(HDRS) | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ devarm/devarm.c $(COMMON) $(KIN) $(LDLIBS)
+
+$(OUT)/armctl: armctl/armctl.c $(COMMON) $(KIN) $(HDRS) | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ armctl/armctl.c $(COMMON) $(KIN) $(LDLIBS)
+
+$(OUT)/safetymon: safetymon/safetymon.c $(COMMON) $(HDRS) | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ safetymon/safetymon.c $(COMMON) $(LDLIBS)
+
+$(OUT)/telemetry: telemetry/telemetry.c $(COMMON) $(HDRS) | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ telemetry/telemetry.c $(COMMON) $(LDLIBS) -lsocket
+
+$(OUT)/aiload: aiload/aiload.c $(COMMON) $(HDRS) | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ aiload/aiload.c $(COMMON) $(LDLIBS)
+
+$(OUT)/vcpu_spin: vcpuspin/vcpu_spin.c | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ vcpuspin/vcpu_spin.c
+
+clean:
+	rm -rf build
+
+.PHONY: all clean
