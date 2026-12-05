@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SurgBot - QNX surgical robotics demonstrator</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface-1: #ffffff;
+  --text-primary: #191919; --text-secondary: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+  --series-1: #257de0; --series-2: #f47230;
+  --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
+  --good-text: #006c10; --critical-wash: rgba(220,60,61,0.12);
+  --btn: #f1f1f1; --btn-hover: #e6e6e6;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --series-1: #338ced; --series-2: #e76624;
+    --good-text: #53c556; --critical-wash: rgba(220,60,61,0.20);
+    --btn: #262626; --btn-hover: #303030;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface-1: #191919;
+  --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+  --series-1: #338ced; --series-2: #e76624;
+  --good-text: #53c556; --critical-wash: rgba(220,60,61,0.20);
+  --btn: #262626; --btn-hover: #303030;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.viz-root { min-height: 100%; background: var(--page); color: var(--text-primary); padding: 14px 18px 18px; }
+
+header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+h1 { font-size: 18px; margin: 0; font-weight: 650; }
+.sub { color: var(--text-secondary); font-size: 13px; }
+.spacer { flex: 1; }
+#state { display: flex; align-items: center; gap: 10px; padding: 6px 14px; border-radius: 8px;
+         background: var(--surface-1); border: 1px solid var(--border); font-weight: 650; font-size: 15px; }
+#state .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--text-secondary); }
+#state.ok .dot { background: var(--good); }
+#state.held { background: var(--critical-wash); border-color: var(--critical); }
+#state.held .dot { background: var(--critical); }
+#state .icon { font-size: 15px; }
+#why { font-weight: 400; color: var(--text-secondary); }
+
+.controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 12px 0; }
+.group { display: flex; align-items: center; gap: 6px; }
+.group > .label { color: var(--text-secondary); font-size: 12px; margin-right: 2px; }
+button, .seg button { font: inherit; color: var(--text-primary); background: var(--btn); border: 1px solid var(--border);
+         border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+button:hover { background: var(--btn-hover); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 6px 6px 0; }
+.seg button[aria-pressed="true"] { background: var(--text-primary); color: var(--surface-1); font-weight: 600; }
+button.danger { border-color: var(--critical); }
+button.estop { background: var(--critical); color: #ffffff; border-color: var(--critical); font-weight: 700; }
+button.estop:hover { filter: brightness(1.08); background: var(--critical); }
+input[type=range] { width: 120px; accent-color: var(--series-1); }
+
+.tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.tile .k { color: var(--text-secondary); font-size: 12px; }
+.tile .v { font-size: 24px; font-weight: 650; margin-top: 2px; }
+.tile .v small { font-size: 13px; font-weight: 400; color: var(--text-secondary); margin-left: 3px; }
+.tile .n { color: var(--text-secondary); font-size: 12px; }
+
+.grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 10px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px 8px; position: relative; min-width: 0; }
+.card h2 { font-size: 14px; font-weight: 600; margin: 0; }
+.card .desc { color: var(--text-secondary); font-size: 12px; margin: 1px 0 6px; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--text-secondary); font-size: 12px; margin-bottom: 4px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.key-line { width: 16px; height: 2px; display: inline-block; }
+.key-rect { width: 10px; height: 10px; display: inline-block; border-radius: 2px; }
+canvas { display: block; width: 100%; }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+#events { list-style: none; margin: 0; padding: 0; font-size: 13px; max-height: 196px; overflow: auto; }
+#events li { display: flex; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--grid); }
+#events time { color: var(--text-secondary); font-variant-numeric: tabular-nums; flex: none; }
+#events .ic { flex: none; width: 1.2em; text-align: center; }
+#events .ic.bad { color: var(--critical); } #events .ic.ok { color: var(--good-text); }
+
+#tip { position: fixed; pointer-events: none; z-index: 10; display: none; background: var(--surface-1);
+       border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; font-size: 12px;
+       box-shadow: 0 4px 14px rgba(0,0,0,0.18); min-width: 120px; }
+#tip .t { color: var(--text-secondary); margin-bottom: 3px; }
+#tip .r { display: flex; align-items: center; gap: 6px; }
+#tip .r b { font-variant-numeric: tabular-nums; }
+
+#table { display: none; margin-top: 10px; }
+#table table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+#table th, #table td { text-align: left; padding: 3px 14px 3px 0; border-bottom: 1px solid var(--grid); }
+#table th { color: var(--text-secondary); font-weight: 500; }
+footer { margin-top: 10px; color: var(--text-secondary); font-size: 12px; }
+#stale { display: none; color: var(--critical); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <div>
+      <h1>SurgBot - teleoperated instrument arm on QNX 8.0</h1>
+      <div class="sub">1 kHz control loop · tremor filter · motion scaling · no-go zone · independent safety monitor</div>
+    </div>
+    <div class="spacer"></div>
+    <span id="stale">⚠ no telemetry</span>
+    <div id="state" role="status" aria-live="polite"><span class="dot"></span><span class="icon" id="stateIcon"></span><span id="stateText">waiting…</span><span id="why"></span></div>
+  </header>
+
+  <div class="controls">
+    <div class="group"><span class="label">AI workload</span>
+      <div class="seg" id="aiSeg">
+        <button data-ai="0">off</button><button data-ai="2">2</button><button data-ai="4">4</button><button data-ai="8">8 threads</button>
+      </div></div>
+    <div class="group"><span class="label">Controller priority</span>
+      <div class="seg" id="prioSeg">
+        <button data-unsafe="0">Protected (60)</button><button data-unsafe="1">Unsafe (= AI)</button>
+      </div></div>
+    <div class="group"><span class="label">Tremor filter</span>
+      <div class="seg" id="filtSeg"><button data-filter="1">on</button><button data-filter="0">off</button></div></div>
+    <div class="group"><span class="label">Motion scale</span>
+      <input type="range" id="scale" min="5" max="100" step="5" value="20" aria-label="Motion scale percent">
+      <span id="scaleV">20%</span></div>
+    <div class="spacer"></div>
+    <div class="group"><span class="label">Fault injection</span>
+      <button class="danger" data-cmd="crash">Kill controller</button>
+      <button class="danger" data-cmd="hang 300">Hang 300 ms</button></div>
+    <button class="estop" id="estop">E-STOP</button>
+    <button data-cmd="resume">Resume</button>
+    <button data-cmd="reset" title="Reset statistics">Reset stats</button>
+  </div>
+
+  <div class="tiles">
+    <div class="tile"><div class="k">Control loop</div><div class="v" id="tRate">-</div><div class="n" id="tRateN">target 1000 Hz</div></div>
+    <div class="tile"><div class="k">Worst wake-up latency, last 10 s</div><div class="v" id="tWorst">-</div><div class="n" id="tWorstN">deadline 1 ms</div></div>
+    <div class="tile"><div class="k">Missed deadlines, last 10 s</div><div class="v" id="tMiss">-</div><div class="n" id="tMissN">-</div></div>
+    <div class="tile"><div class="k">Safety holds</div><div class="v" id="tFaults">-</div><div class="n" id="tFaultsN">-</div></div>
+    <div class="tile"><div class="k">Fault → arm frozen</div><div class="v" id="tDet">-</div><div class="n" id="tDetN">-</div></div>
+    <div class="tile"><div class="k">AI inferences</div><div class="v" id="tAi">-</div><div class="n" id="tAiN">-</div></div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Control-loop wake-up latency</h2>
+      <div class="desc">How late each 1 ms cycle starts (max and mean of every 10 cycles), last 10 s, log scale</div>
+      <div class="legend">
+        <span><i class="key-line" style="background:var(--series-1)"></i>max per 10 cycles</span>
+        <span><i class="key-line" style="background:var(--series-2)"></i>mean per 10 cycles</span>
+        <span><i class="key-rect" style="background:var(--critical-wash);outline:1px solid var(--critical)"></i>arm held by safety / E-stop</span>
+      </div>
+      <canvas id="cLat" height="250" tabindex="0" aria-label="Latency over the last 10 seconds"></canvas>
+    </div>
+    <div class="card">
+      <h2>Instrument arm</h2>
+      <div class="desc">Measured pose from the arm driver; red sphere = no-go zone (protected anatomy)</div>
+      <div class="legend">
+        <span><i class="key-line" style="background:var(--text-primary)"></i>arm links</span>
+        <span><i class="key-line" style="background:var(--series-1)"></i>tool path, last 2 s</span>
+        <span><i class="key-rect" style="background:var(--critical-wash);outline:1px solid var(--critical)"></i>no-go zone</span>
+      </div>
+      <canvas id="cArm" height="250" aria-label="Arm top and side view"></canvas>
+    </div>
+    <div class="card">
+      <h2>Surgeon's hand vs instrument command (X axis)</h2>
+      <div class="desc">After motion scaling. The tremor filter removes the 8-12 Hz shake before it reaches the arm. Last 1.5 s, mm</div>
+      <div class="legend">
+        <span><i class="key-line" style="background:var(--series-2)"></i>hand (scaled, raw)</span>
+        <span><i class="key-line" style="background:var(--series-1)"></i>instrument command</span>
+      </div>
+      <canvas id="cHand" height="200" tabindex="0" aria-label="Hand versus instrument"></canvas>
+    </div>
+    <div class="row2">
+      <div class="card">
+        <h2>Latency distribution</h2>
+        <div class="desc">Share of all cycles since reset</div>
+        <canvas id="cHist" height="200" tabindex="0" aria-label="Latency histogram"></canvas>
+      </div>
+      <div class="card">
+        <h2>Safety events</h2>
+        <div class="desc">From the QNX safety monitor</div>
+        <ul id="events"></ul>
+      </div>
+    </div>
+  </div>
+
+  <div id="table"></div>
+  <footer>
+    <button id="tableBtn" aria-expanded="false">Show numbers</button>
+    <button id="themeBtn">Light / dark</button>
+    <span id="foot"></span>
+  </footer>
+  <div id="tip" role="tooltip"></div>
+</div>
+
+<script>
+"use strict";
+// ---------- geometry (keep in sync with qnx/common/kin.c sb_geom_default) ----------
+const GEOM = { base_h: 70, l1: 90, l2: 90, l3: 50 };
+const WIN_CYCLES = 10, LAT_WINDOWS = 1000, HAND_WINDOWS = 150, TRAIL = 60;   // trail: 2 s at 30 Hz
+const HOLD_ESTOP = 1, HOLD_SAFETY = 2, HOLD_LINK = 4;
+
+// ---------- state ----------
+const wins = [];            // {lmax, lavg, hx, tx, miss, hold}
+const trail = [];           // measured tool positions [x,y,z]
+let last = null, lastAt = 0, prevRate = null, events = [], seenFaults = null, seenRestarts = null,
+    seenState = null, seenEstop = null, theme = {};
+
+const $ = id => document.getElementById(id);
+const fmtUs = v => v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1) + " ms" : v.toFixed(v < 10 ? 1 : 0) + " µs";
+
+function readTheme() {
+  const cs = getComputedStyle(document.querySelector(".viz-root"));
+  for (const k of ["surface-1", "text-primary", "text-secondary", "grid", "axis", "series-1", "series-2",
+                   "critical", "critical-wash", "good"]) theme[k] = cs.getPropertyValue("--" + k).trim();
+}
+
+// ---------- commands ----------
+async function send(cmd) {
+  try { await fetch("/cmd", { method: "POST", body: cmd }); } catch (e) { /* shown by stale flag */ }
+}
+document.querySelectorAll("[data-cmd]").forEach(b => b.addEventListener("click", () => send(b.dataset.cmd)));
+$("estop").addEventListener("click", () => send("estop"));
+document.querySelectorAll("#aiSeg button").forEach(b => b.addEventListener("click", () => send("ai " + b.dataset.ai)));
+document.querySelectorAll("#prioSeg button").forEach(b => b.addEventListener("click", () => send("unsafe " + b.dataset.unsafe)));
+document.querySelectorAll("#filtSeg button").forEach(b => b.addEventListener("click", () => send("filter " + b.dataset.filter)));
+$("scale").addEventListener("input", e => { $("scaleV").textContent = e.target.value + "%"; });
+$("scale").addEventListener("change", e => send("scale " + e.target.value));
+document.addEventListener("keydown", e => {             // space bar = E-stop, like a foot pedal
+  if (e.code === "Space" && e.target === document.body) { e.preventDefault(); send("estop"); }
+});
+$("themeBtn").addEventListener("click", () => {
+  const dark = getComputedStyle(document.querySelector(".viz-root")).colorScheme === "dark";
+  document.documentElement.dataset.theme = dark ? "light" : "dark";
+  readTheme(); drawAll();
+});
+$("tableBtn").addEventListener("click", () => {
+  const t = $("table"), open = t.style.display !== "block";
+  t.style.display = open ? "block" : "none";
+  $("tableBtn").setAttribute("aria-expanded", open);
+  $("tableBtn").textContent = open ? "Hide numbers" : "Show numbers";
+  renderTable();
+});
+
+// ---------- telemetry ----------
+function addEvent(icon, cls, text) {
+  const now = new Date();
+  events.unshift({ t: now.toLocaleTimeString([], { hour12: false }), icon, cls, text });
+  events = events.slice(0, 40);
+  const ul = $("events"); ul.textContent = "";
+  for (const ev of events) {
+    const li = document.createElement("li");
+    const tm = document.createElement("time"); tm.textContent = ev.t;
+    const ic = document.createElement("span"); ic.className = "ic " + ev.cls; ic.textContent = ev.icon;
+    const tx = document.createElement("span"); tx.textContent = ev.text;
+    li.append(tm, ic, tx); ul.append(li);
+  }
+}
+
+function onFrame(d) {
+  const c = d.ctl, s = d.safe;
+  for (const w of d.win) wins.push({ lmax: w[1], lavg: w[2], hx: w[4], tx: w[7], miss: w[10], hold: w[11] });
+  if (wins.length > LAT_WINDOWS) wins.splice(0, wins.length - LAT_WINDOWS);
+  trail.push(c.tipm); if (trail.length > TRAIL * 1) trail.shift();
+
+  // events: derived from counter changes
+  if (seenFaults !== null && s.faults > seenFaults)
+    addEvent("⛔", "bad", `Arm HELD: ${s.why} (frozen ${s.det.toFixed(1)} ms after last good heartbeat)`);
+  if (seenRestarts !== null && s.restarts > seenRestarts)
+    addEvent("↻", "ok", `Controller restarted by safety monitor (restart #${s.restarts})`);
+  if (seenState === 2 && s.state === 1)
+    addEvent("✔", "ok", `Controller healthy again - arm released after ${s.rec.toFixed(0)} ms`);
+  const estop = (c.hold & HOLD_ESTOP) !== 0;
+  if (seenEstop !== null && estop !== seenEstop)
+    addEvent(estop ? "⛔" : "✔", estop ? "bad" : "ok", estop ? "E-STOP pressed - arm frozen" : "E-STOP released");
+  seenFaults = s.faults; seenRestarts = s.restarts; seenState = s.state; seenEstop = estop;
+
+  if (!prevRate || d.t - prevRate.t >= 1000) {
+    if (prevRate && c.cyc >= prevRate.cyc) last_rate = (c.cyc - prevRate.cyc) * 1000 / (d.t - prevRate.t);
+    if (prevRate && d.ai.inf >= prevRate.inf) last_ai = (d.ai.inf - prevRate.inf) * 1000 / (d.t - prevRate.t);
+    prevRate = { t: d.t, cyc: c.cyc, inf: d.ai.inf };
+  }
+  last = d; lastAt = performance.now();
+}
+let last_rate = null, last_ai = null;
+
+function updateText() {
+  if (!last) return;
+  const c = last.ctl, s = last.safe;
+  const st = $("state"), estop = c.hold & HOLD_ESTOP, held = c.hold !== 0;
+  st.className = held ? "held" : (s.state === 1 ? "ok" : "");
+  $("stateIcon").textContent = held ? "⛔" : (s.state === 1 ? "✔" : "…");
+  $("stateText").textContent = estop ? "E-STOP - arm frozen" : held ? "ARM HELD by safety monitor"
+                              : s.state === 1 ? "ARM LIVE" : "starting";
+  $("why").textContent = held && !estop && s.why ? "· " + s.why : (held ? "" : `· controller prio ${c.prio}`);
+
+  const pressed = (sel, attr, val) => document.querySelectorAll(sel).forEach(b => b.setAttribute("aria-pressed", String(b.dataset[attr] === String(val))));
+  pressed("#aiSeg button", "ai", last.ai.req);
+  pressed("#prioSeg button", "unsafe", last.cmd.unsafe);
+  pressed("#filtSeg button", "filter", c.filter);
+  if (document.activeElement !== $("scale")) {
+    const pct = Math.round(c.scale * 100); $("scale").value = pct; $("scaleV").textContent = pct + "%";
+  }
+
+  const ten = wins.slice(-LAT_WINDOWS);
+  const worst = ten.reduce((m, w) => Math.max(m, w.lmax), 0);
+  const miss = ten.reduce((m, w) => m + w.miss, 0);
+  $("tRate").innerHTML = last_rate === null ? "-" : `${Math.round(last_rate)}<small>Hz</small>`;
+  $("tRateN").textContent = `target 1000 Hz · timer ${c.precise ? "precise" : "tick"} · ${c.cyc.toLocaleString()} cycles`;
+  $("tWorst").textContent = ten.length ? fmtUs(worst) : "-";
+  $("tWorstN").textContent = `deadline 1 ms · mean ${fmtUs(c.lat[3])}`;
+  $("tMiss").innerHTML = `${miss}<small>of ${(ten.length * WIN_CYCLES).toLocaleString()}</small>`;
+  $("tMissN").textContent = `safety limit ${s.mw[1]} per ${s.mw[2]} ms · now ${s.mw[0]}`;
+  $("tFaults").textContent = s.faults;
+  $("tFaultsN").textContent = `controller restarts ${s.restarts} · watchdog ${(s.wd / 1000).toFixed(0)} ms`;
+  $("tDet").innerHTML = s.faults ? `${s.det.toFixed(1)}<small>ms</small>` : "-";
+  $("tDetN").textContent = s.faults ? `released ${s.rec.toFixed(0)} ms after fault` : "no fault yet";
+  $("tAi").innerHTML = last_ai === null ? "-" : `${Math.round(last_ai)}<small>/s</small>`;
+  $("tAiN").textContent = `${last.ai.thr} threads at prio 10 · total ${last.ai.inf.toLocaleString()}`;
+  $("foot").textContent = ` QNX controller pid ${c.pid} · safety monitor pid ${s.pid} · backend ${c.backend ? "ESP32 serial" : "simulated arm"} · no-go contacts ${c.nogo.ev}`;
+  if ($("table").style.display === "block") renderTable();
+}
+
+// ---------- canvas helpers ----------
+function setup(cv) {
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.height_css || (cv.height_css = cv.height);
+  if (cv.width !== Math.round(w * dpr) || cv.style.height !== h + "px") {
+    cv.style.height = h + "px"; cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  g.font = "12px system-ui, -apple-system, 'Segoe UI', sans-serif"; g.lineJoin = "round"; g.lineCap = "round";
+  return { g, w, h };
+}
+function hline(g, x0, x1, y, color) { g.strokeStyle = color; g.lineWidth = 1; g.beginPath(); g.moveTo(x0, Math.round(y) + 0.5); g.lineTo(x1, Math.round(y) + 0.5); g.stroke(); }
+
+// latency chart geometry, shared with hover
+const LAT = { padL: 52, padR: 12, padT: 8, padB: 24, lo: Math.log10(5), hi: Math.log10(20000) };
+function latY(v, h) { const t = (Math.log10(Math.max(v, 5)) - LAT.lo) / (LAT.hi - LAT.lo); return LAT.padT + (1 - Math.min(t, 1)) * (h - LAT.padT - LAT.padB); }
+function latX(i, w) { return LAT.padL + (i + LAT_WINDOWS - wins.length) / (LAT_WINDOWS - 1) * (w - LAT.padL - LAT.padR); }
+
+function drawLat(hoverI) {
+  const { g, w, h } = setup($("cLat"));
+  const x0 = LAT.padL, x1 = w - LAT.padR, yb = h - LAT.padB;
+  // hold bands
+  g.fillStyle = theme["critical-wash"];
+  for (let i = 0; i < wins.length; i++) {
+    if (!wins[i].hold) continue;
+    let j = i; while (j + 1 < wins.length && wins[j + 1].hold) j++;
+    g.fillRect(latX(i, w), LAT.padT, Math.max(latX(j, w) - latX(i, w), 2), yb - LAT.padT);
+    i = j;
+  }
+  // grid + y ticks
+  g.fillStyle = theme["text-secondary"]; g.textAlign = "right"; g.textBaseline = "middle";
+  for (const [v, lab] of [[10, "10 µs"], [100, "100 µs"], [1000, "1 ms"], [10000, "10 ms"]]) {
+    const y = latY(v, h); hline(g, x0, x1, y, v === 1000 ? theme["axis"] : theme["grid"]); g.fillText(lab, x0 - 6, y);
+  }
+  // deadline label
+  g.textAlign = "left"; g.textBaseline = "bottom"; g.fillText("1 ms deadline", x0 + 4, latY(1000, h) - 2);
+  // x axis
+  hline(g, x0, x1, yb, theme["axis"]);
+  g.textAlign = "center"; g.textBaseline = "top";
+  for (let s = 10; s >= 0; s -= 2) { const x = x0 + (10 - s) / 10 * (x1 - x0); g.fillText(s ? `-${s} s` : "now", x, yb + 6); }
+  // series
+  for (const [key, color] of [["lavg", theme["series-2"]], ["lmax", theme["series-1"]]]) {
+    g.strokeStyle = color; g.lineWidth = 2; g.beginPath();
+    wins.forEach((p, i) => { const x = latX(i, w), y = latY(p[key], h); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+  }
+  if (hoverI != null && wins[hoverI]) {
+    const x = latX(hoverI, w); g.strokeStyle = theme["axis"]; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(Math.round(x) + 0.5, LAT.padT); g.lineTo(Math.round(x) + 0.5, yb); g.stroke();
+    for (const [key, color] of [["lmax", theme["series-1"]], ["lavg", theme["series-2"]]]) {
+      g.fillStyle = color; g.strokeStyle = theme["surface-1"]; g.lineWidth = 2;
+      g.beginPath(); g.arc(x, latY(wins[hoverI][key], h), 4, 0, 7); g.fill(); g.stroke();
+    }
+  }
+}
+
+const HAND = { padL: 52, padR: 12, padT: 8, padB: 24 };
+function handRange() {
+  const pts = wins.slice(-HAND_WINDOWS); let lo = Infinity, hi = -Infinity;
+  for (const p of pts) { lo = Math.min(lo, p.hx, p.tx); hi = Math.max(hi, p.hx, p.tx); }
+  if (!isFinite(lo)) { lo = 0; hi = 1; }
+  const pad = Math.max((hi - lo) * 0.1, 0.5); return { pts, lo: lo - pad, hi: hi + pad };
+}
+function drawHand(hoverI) {
+  const { g, w, h } = setup($("cHand"));
+  const { pts, lo, hi } = handRange();
+  const x0 = HAND.padL, x1 = w - HAND.padR, yb = h - HAND.padB;
+  const X = i => x0 + (i + HAND_WINDOWS - pts.length) / (HAND_WINDOWS - 1) * (x1 - x0);
+  const Y = v => HAND.padT + (1 - (v - lo) / (hi - lo)) * (yb - HAND.padT);
+  // ticks: ~4 nice steps
+  const raw = (hi - lo) / 4, mag = Math.pow(10, Math.floor(Math.log10(raw))), step = [1, 2, 5, 10].map(m => m * mag).find(s => s >= raw);
+  g.fillStyle = theme["text-secondary"]; g.textAlign = "right"; g.textBaseline = "middle";
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) { hline(g, x0, x1, Y(v), theme["grid"]); g.fillText(v.toFixed(step < 1 ? 1 : 0) + " mm", x0 - 6, Y(v)); }
+  hline(g, x0, x1, yb, theme["axis"]);
+  g.textAlign = "center"; g.textBaseline = "top";
+  for (const s of [1.5, 1, 0.5, 0]) g.fillText(s ? `-${s} s` : "now", x0 + (1.5 - s) / 1.5 * (x1 - x0), yb + 6);
+  for (const [key, color] of [["hx", theme["series-2"]], ["tx", theme["series-1"]]]) {
+    g.strokeStyle = color; g.lineWidth = 2; g.beginPath();
+    pts.forEach((p, i) => { i ? g.lineTo(X(i), Y(p[key])) : g.moveTo(X(i), Y(p[key])); }); g.stroke();
+  }
+  if (hoverI != null && pts[hoverI]) {
+    const x = X(hoverI); g.strokeStyle = theme["axis"]; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(Math.round(x) + 0.5, HAND.padT); g.lineTo(Math.round(x) + 0.5, yb); g.stroke();
+  }
+  return { pts, X };
+}
+
+function binLabel(i, edges) {
+  if (i === 0) return `≤${edges[0]} µs`;
+  if (i >= edges.length) return `>${fmtUs(edges[edges.length - 1])}`;
+  return `${fmtUs(edges[i - 1])}-${fmtUs(edges[i])}`.replace(" µs-", "-");
+}
+let histBars = [];
+function drawHist(hoverI) {
+  const { g, w, h } = setup($("cHist"));
+  if (!last) return;
+  const hist = last.hist, edges = last.edges, total = hist.reduce((a, b) => a + b, 0) || 1;
+  const padL = 40, padR = 8, padT = 16, padB = 34, x0 = padL, x1 = w - padR, yb = h - padB;
+  const pct = hist.map(v => v * 100 / total), max = Math.max(10, ...pct);
+  const top = max > 50 ? 100 : Math.ceil(max / 10) * 10;
+  const Y = v => padT + (1 - v / top) * (yb - padT);
+  g.fillStyle = theme["text-secondary"]; g.textAlign = "right"; g.textBaseline = "middle";
+  for (let v = 0; v <= top; v += top / 4) { if (v) hline(g, x0, x1, Y(v), theme["grid"]); g.fillText(v + "%", x0 - 6, Y(v)); }
+  const n = hist.length, slot = (x1 - x0) / n, bw = Math.max(slot - 2, 2);
+  histBars = [];
+  for (let i = 0; i < n; i++) {
+    const late = i > 0 && edges[i - 1] >= 1000;    // whole bin is beyond the 1 ms deadline
+    const x = x0 + i * slot + 1, y = Y(pct[i]);
+    g.fillStyle = late ? theme["critical"] : theme["series-1"];
+    if (hoverI === i) g.globalAlpha = 0.75;
+    const hh = yb - y;
+    if (hh > 0.5) { g.beginPath(); g.roundRect(x, y, bw, hh, [Math.min(4, bw / 2), Math.min(4, bw / 2), 0, 0]); g.fill(); }
+    g.globalAlpha = 1;
+    histBars.push({ x, w: bw + 2, label: binLabel(i, edges), pct: pct[i], count: hist[i], late });
+  }
+  hline(g, x0, x1, yb, theme["axis"]);
+  g.fillStyle = theme["text-secondary"]; g.textAlign = "center"; g.textBaseline = "top";
+  for (const [i, lab] of [[0, "5 µs"], [3, "50 µs"], [6, "500 µs"], [8, "2 ms"], [10, "10 ms"]])
+    if (i < n) g.fillText(lab, x0 + (i + 1) * slot, yb + 4);
+  g.textAlign = "right"; g.fillText("late (> 1 ms) in red", x1, yb + 18);
+  // direct label: the tallest bar
+  const k = pct.indexOf(Math.max(...pct)); g.fillStyle = theme["text-primary"]; g.textAlign = "center"; g.textBaseline = "bottom";
+  g.fillText(pct[k].toFixed(1) + "%", x0 + k * slot + 1 + bw / 2, Y(pct[k]) - 2);
+}
+
+function fkPoints(q) {
+  const a1 = q[1], a2 = q[1] + q[2], a3 = a2 + q[3];
+  const pts = [[0, 0], [0, GEOM.base_h]];
+  let r = 0, z = GEOM.base_h;
+  for (const [l, a] of [[GEOM.l1, a1], [GEOM.l2, a2], [GEOM.l3, a3]]) { r += l * Math.cos(a); z += l * Math.sin(a); pts.push([r, z]); }
+  return pts;   // [r, z] along the arm
+}
+function drawArm() {
+  const { g, w, h } = setup($("cArm"));
+  if (!last) return;
+  const c = last.ctl, q = c.qm, half = (w - 16) / 2;
+  const views = [
+    { title: "Top view", ox: 0, xr: [-60, 260], yr: [-160, 160] },
+    { title: "Side view", ox: half + 16, xr: [-60, 260], yr: [-20, 220] },
+  ];
+  const nc = c.nogo.c, nr = c.nogo.r;
+  views.forEach((v, vi) => {
+    const W = half, H = h - 20, s = Math.min(W / (v.xr[1] - v.xr[0]), H / (v.yr[1] - v.yr[0]));
+    const cx = v.ox + (W - s * (v.xr[1] - v.xr[0])) / 2, cy = 18 + (H - s * (v.yr[1] - v.yr[0])) / 2;
+    const P = (a, b) => [cx + (a - v.xr[0]) * s, cy + (v.yr[1] - b) * s];
+    g.fillStyle = theme["text-secondary"]; g.textAlign = "left"; g.textBaseline = "top"; g.fillText(v.title, v.ox + 2, 0);
+    // ground / axes
+    if (vi === 1) { const [ax, ay] = P(v.xr[0], 0), [bx] = P(v.xr[1], 0); hline(g, ax, bx, ay, theme["axis"]); }
+    else { const [ax, ay] = P(v.xr[0], 0), [bx] = P(v.xr[1], 0); hline(g, ax, bx, ay, theme["grid"]); }
+    // no-go zone
+    const ncr = Math.hypot(nc[0], nc[1]);
+    const [zx, zy] = vi === 0 ? P(nc[0], nc[1]) : P(ncr, nc[2]);
+    g.fillStyle = theme["critical-wash"]; g.strokeStyle = theme["critical"]; g.lineWidth = c.nogo.on ? 3 : 1.5;
+    g.beginPath(); g.arc(zx, zy, nr * s, 0, 7); g.fill(); g.stroke();
+    // trail
+    g.strokeStyle = theme["series-1"]; g.lineWidth = 2; g.beginPath();
+    trail.forEach((p, i) => { const r = Math.hypot(p[0], p[1]); const [x, y] = vi === 0 ? P(p[0], p[1]) : P(r, p[2]); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+    // arm
+    const pts = fkPoints(q);
+    const map = vi === 0 ? pts.map(([r]) => P(r * Math.cos(q[0]), r * Math.sin(q[0]))) : pts.map(([r, z]) => P(r, z));
+    g.strokeStyle = theme["text-primary"]; g.lineWidth = 6; g.globalAlpha = 0.85; g.beginPath();
+    map.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.stroke(); g.globalAlpha = 1;
+    for (const [x, y] of map) { g.fillStyle = theme["surface-1"]; g.strokeStyle = theme["text-primary"]; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 4, 0, 7); g.fill(); g.stroke(); }
+    // tool tip
+    const [tx, ty] = map[map.length - 1];
+    g.fillStyle = theme["series-1"]; g.strokeStyle = theme["surface-1"]; g.lineWidth = 2; g.beginPath(); g.arc(tx, ty, 5, 0, 7); g.fill(); g.stroke();
+  });
+  if (c.nogo.on) { g.fillStyle = theme["critical"]; g.textAlign = "right"; g.textBaseline = "top"; g.fillText("⛔ instrument at no-go boundary", w - 2, 0); }
+}
+
+function drawAll() { drawLat(hover.lat); drawHand(hover.hand); drawHist(hover.hist); drawArm(); }
+
+// ---------- hover ----------
+const hover = { lat: null, hand: null, hist: null };
+const tip = $("tip");
+function showTip(e, title, rows) {
+  tip.textContent = "";
+  const t = document.createElement("div"); t.className = "t"; t.textContent = title; tip.append(t);
+  for (const [color, val, name] of rows) {
+    const r = document.createElement("div"); r.className = "r";
+    if (color) { const k = document.createElement("i"); k.className = "key-line"; k.style.background = color; r.append(k); }
+    const b = document.createElement("b"); b.textContent = val; const n = document.createElement("span"); n.textContent = name;
+    r.append(b, n); tip.append(r);
+  }
+  tip.style.display = "block";
+  const x = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8);
+  tip.style.left = x + "px"; tip.style.top = (e.clientY + 14) + "px";
+}
+function hideTip(key) { hover[key] = null; tip.style.display = "none"; drawAll(); }
+$("cLat").addEventListener("pointermove", e => {
+  const cv = $("cLat"), rx = e.offsetX, w = cv.clientWidth;
+  const i = Math.round((rx - LAT.padL) / (w - LAT.padL - LAT.padR) * (LAT_WINDOWS - 1)) - (LAT_WINDOWS - wins.length);
+  if (i < 0 || i >= wins.length) return hideTip("lat");
+  hover.lat = i; const p = wins[i], ago = ((wins.length - 1 - i) * WIN_CYCLES / 1000).toFixed(2);
+  showTip(e, `${ago} s ago (10 cycles)`, [[theme["series-1"], fmtUs(p.lmax), "max"], [theme["series-2"], fmtUs(p.lavg), "mean"],
+    [null, String(p.miss), "missed deadlines"], [null, p.hold ? "held" : "live", "arm"]]);
+  drawLat(i);
+});
+$("cLat").addEventListener("pointerleave", () => hideTip("lat"));
+$("cHand").addEventListener("pointermove", e => {
+  const cv = $("cHand"), w = cv.clientWidth, n = Math.min(wins.length, HAND_WINDOWS);
+  const i = Math.round((e.offsetX - HAND.padL) / (w - HAND.padL - HAND.padR) * (HAND_WINDOWS - 1)) - (HAND_WINDOWS - n);
+  const pts = wins.slice(-HAND_WINDOWS);
+  if (i < 0 || i >= pts.length) return hideTip("hand");
+  hover.hand = i;
+  showTip(e, `${((pts.length - 1 - i) * 0.01).toFixed(2)} s ago`, [[theme["series-2"], pts[i].hx.toFixed(2) + " mm", "hand (raw)"],
+    [theme["series-1"], pts[i].tx.toFixed(2) + " mm", "instrument"]]);
+  drawHand(i);
+});
+$("cHand").addEventListener("pointerleave", () => hideTip("hand"));
+$("cHist").addEventListener("pointermove", e => {
+  const b = histBars.findIndex(b => e.offsetX >= b.x - 1 && e.offsetX < b.x + b.w);
+  if (b < 0) return hideTip("hist");
+  hover.hist = b; const bar = histBars[b];
+  showTip(e, bar.label + (bar.late ? " · late" : ""), [[null, bar.pct.toFixed(2) + "%", "of cycles"], [null, bar.count.toLocaleString(), "cycles"]]);
+  drawHist(b);
+});
+$("cHist").addEventListener("pointerleave", () => hideTip("hist"));
+
+// ---------- table view ----------
+function renderTable() {
+  if (!last) return;
+  const t = $("table"); t.textContent = "";
+  const c = last.ctl, s = last.safe, tbl = document.createElement("table");
+  const rows = [["Cycles", c.cyc.toLocaleString()], ["Missed deadlines (since reset)", c.miss.toLocaleString()],
+    ["Latency min / mean / max", `${fmtUs(c.lat[1])} / ${fmtUs(c.lat[3])} / ${fmtUs(c.lat[2])}`],
+    ["Execution time last / max", `${fmtUs(c.exec[0])} / ${fmtUs(c.exec[1])}`],
+    ["Safety holds / controller restarts", `${s.faults} / ${s.restarts}`],
+    ["Last fault", s.why || "-"], ["Fault → frozen / → released", `${s.det.toFixed(2)} ms / ${s.rec.toFixed(1)} ms`],
+    ["Missed in last 128 periods (limit)", `${s.mw[0]} (${s.mw[1]}), worst ${s.mw[3]}`],
+    ["Heartbeat gap last / max", `${fmtUs(s.gap[0])} / ${fmtUs(s.gap[1])}`]];
+  last.hist.forEach((v, i) => rows.push([`Latency ${binLabel(i, last.edges)}`, v.toLocaleString()]));
+  const head = document.createElement("tr");
+  for (const x of ["Measure", "Value"]) { const th = document.createElement("th"); th.textContent = x; head.append(th); }
+  tbl.append(head);
+  for (const [k, v] of rows) { const tr = document.createElement("tr"); for (const x of [k, v]) { const td = document.createElement("td"); td.textContent = x; tr.append(td); } tbl.append(tr); }
+  t.append(tbl);
+}
+
+// ---------- main loop ----------
+readTheme();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { readTheme(); drawAll(); });
+window.addEventListener("resize", drawAll);
+let dirty = false;
+const es = new EventSource("/events");
+es.onmessage = m => { try { onFrame(JSON.parse(m.data)); dirty = true; } catch (e) { /* skip bad frame */ } };
+function tick() {
+  if (dirty) { dirty = false; updateText(); drawAll(); }
+  $("stale").style.display = (performance.now() - lastAt > 1500) ? "inline" : "none";
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
