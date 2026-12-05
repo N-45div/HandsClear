@@ -1,0 +1,276 @@
+/*
+ * telemetry.c - streams SurgBot state to the host dashboard and accepts
+ * demo commands from it. Runs at low priority: it must never disturb the
+ * control loop, and it only reads shared memory.
+ *
+ * Out: one JSON datagram per tick to HOST:5005 (default 30 Hz).
+ * In:  text commands on UDP port 5006:
+ *        ai <n>        run n AI worker threads (0..8)
+ *        unsafe <0|1>  1 = drop the controller to the AI's priority (demo)
+ *        filter <0|1>  tremor filter off/on
+ *        scale <pct>   motion scaling, 5..100 %
+ *        estop | resume
+ *        crash         SIGKILL the controller (safety monitor must react)
+ *        hang <ms>     SIGSTOP the controller for <ms>, then SIGCONT
+ *        reset         reset statistics
+ *
+ * Usage: telemetry [-H host_ip] [-P port] [-L listen_port] [-r rate_hz]
+ */
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "surgbot.h"
+
+static sb_shm_t *shm;
+static int arm_fd = -1;
+static uint64_t hang_until_ns;
+static pid_t hang_pid;
+
+static char out[24 * 1024];
+static size_t pos;
+
+static void put(const char *fmt, ...)
+{
+    if (pos >= sizeof(out)) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(out + pos, sizeof(out) - pos, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        pos += (size_t)n;
+        if (pos > sizeof(out)) {
+            pos = sizeof(out);
+        }
+    }
+}
+
+static void put_vec(const char *key, const float *v, int n)
+{
+    put("\"%s\":[", key);
+    for (int i = 0; i < n; i++) {
+        put(i ? ",%.3f" : "%.3f", v[i]);
+    }
+    put("]");
+}
+
+static int arm_ctl(int dcmd, uint32_t mask)
+{
+    if (arm_fd == -1) {
+        arm_fd = open(SB_ARM_PATH, O_RDWR);
+        if (arm_fd == -1) {
+            return -1;
+        }
+    }
+    int rc = devctl(arm_fd, dcmd, &mask, sizeof(mask), NULL);
+    if (rc != EOK) {
+        close(arm_fd);
+        arm_fd = -1;
+        return -1;
+    }
+    return 0;
+}
+
+static void handle_cmd(char *line)
+{
+    char word[16] = "";
+    long arg = 0;
+    int n = sscanf(line, "%15s %ld", word, &arg);
+    if (n < 1) {
+        return;
+    }
+    if (!strcmp(word, "ai") && n == 2) {
+        shm->cmd_ai_threads = (int32_t)(arg < 0 ? 0 : (arg > 8 ? 8 : arg));
+    } else if (!strcmp(word, "unsafe") && n == 2) {
+        shm->cmd_unsafe_prio = arg ? 1 : 0;
+    } else if (!strcmp(word, "filter") && n == 2) {
+        shm->cmd_filter_on = arg ? 1 : 0;
+    } else if (!strcmp(word, "scale") && n == 2 && arg >= 5 && arg <= 100) {
+        shm->cmd_scale_pct = (int32_t)arg;
+    } else if (!strcmp(word, "estop")) {
+        arm_ctl(DCMD_SB_HOLD, SB_HOLD_ESTOP);
+    } else if (!strcmp(word, "resume")) {
+        arm_ctl(DCMD_SB_RELEASE, SB_HOLD_ESTOP);
+    } else if (!strcmp(word, "crash")) {
+        if (shm->ctl_pid > 0) {
+            kill(shm->ctl_pid, SIGKILL);
+        }
+    } else if (!strcmp(word, "hang") && n == 2 && arg > 0 && arg <= 10000) {
+        if (shm->ctl_pid > 0 && hang_pid == 0 && kill(shm->ctl_pid, SIGSTOP) == 0) {
+            hang_pid = shm->ctl_pid;
+            hang_until_ns = sb_now_ns() + (uint64_t)arg * 1000000ull;
+        }
+    } else if (!strcmp(word, "reset")) {
+        shm->cmd_reset_seq++;
+    }
+}
+
+int main(int argc, char **argv)
+{
+    const char *host = "172.31.1.1";
+    int port = 5005, lport = 5006, rate = 30;
+    int opt;
+    while ((opt = getopt(argc, argv, "H:P:L:r:")) != -1) {
+        switch (opt) {
+        case 'H': host = optarg; break;
+        case 'P': port = atoi(optarg); break;
+        case 'L': lport = atoi(optarg); break;
+        case 'r': rate = atoi(optarg); break;
+        default:
+            fprintf(stderr, "usage: %s [-H host] [-P port] [-L listen_port] [-r hz]\n", argv[0]);
+            return 1;
+        }
+    }
+    if (rate < 1 || rate > 200) {
+        rate = 30;
+    }
+
+    shm = sb_shm_open();
+    if (shm == NULL) {
+        return 1;
+    }
+    sb_set_prio(SCHED_RR, SB_PRIO_TELEMETRY);
+
+    int tx = socket(AF_INET, SOCK_DGRAM, 0);
+    int rx = socket(AF_INET, SOCK_DGRAM, 0);
+    if (tx == -1 || rx == -1) {
+        perror("socket");
+        return 1;
+    }
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, host, &dst.sin_addr) != 1) {
+        fprintf(stderr, "telemetry: bad host %s\n", host);
+        return 1;
+    }
+    struct sockaddr_in me;
+    memset(&me, 0, sizeof(me));
+    me.sin_family = AF_INET;
+    me.sin_port = htons((uint16_t)lport);
+    me.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(rx, (struct sockaddr *)&me, sizeof(me)) == -1) {
+        perror("bind");
+        return 1;
+    }
+    fcntl(rx, F_SETFL, fcntl(rx, F_GETFL) | O_NONBLOCK);
+
+    printf("telemetry: -> %s:%d at %d Hz, commands on :%d\n", host, port, rate, lport);
+    fflush(stdout);
+
+    static sb_shm_t snap;
+    uint64_t last_win = 0;
+    int first = 1;
+    const uint64_t period = 1000000000ull / (uint64_t)rate;
+    uint64_t next = sb_now_ns();
+
+    for (;;) {
+        next += period;
+        struct timespec ts = { (time_t)(next / 1000000000ull), (long)(next % 1000000000ull) };
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+
+        /* ---- commands ---- */
+        char buf[256];
+        ssize_t r;
+        while ((r = recv(rx, buf, sizeof(buf) - 1, 0)) > 0) {
+            buf[r] = '\0';
+            handle_cmd(buf);
+        }
+        if (hang_pid && sb_now_ns() >= hang_until_ns) {
+            kill(hang_pid, SIGCONT);
+            hang_pid = 0;
+        }
+
+        /* ---- consistent snapshot of the controller section ---- */
+        for (int tries = 0; tries < 20; tries++) {
+            uint32_t s1 = __atomic_load_n(&shm->ctl_seq, __ATOMIC_ACQUIRE);
+            if (s1 & 1u) {
+                continue;
+            }
+            memcpy(&snap, shm, sizeof(snap));
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&shm->ctl_seq, __ATOMIC_RELAXED) == s1) {
+                break;
+            }
+        }
+
+        uint64_t head = snap.win_head;
+        if (first || head < last_win) {
+            last_win = head > 60 ? head - 60 : 0;
+            first = 0;
+        }
+        if (head - last_win > 60) {
+            last_win = head - 60;
+        }
+
+        pos = 0;
+        put("{\"v\":1,\"t\":%llu,", (unsigned long long)(sb_now_ns() / 1000000ull));
+        put("\"ctl\":{\"pid\":%d,\"prio\":%d,\"precise\":%u,\"cyc\":%llu,\"miss\":%llu,",
+            snap.ctl_pid, snap.ctl_prio, snap.ctl_timer_precise,
+            (unsigned long long)snap.cycles, (unsigned long long)snap.misses);
+        put("\"lat\":[%.2f,%.2f,%.2f,%.2f],\"exec\":[%.2f,%.2f],",
+            snap.lat_last_us, snap.cycles ? snap.lat_min_us : 0.0f, snap.lat_max_us,
+            snap.lat_mean_us, snap.exec_last_us, snap.exec_max_us);
+        put("\"hold\":%u,\"backend\":%u,\"filter\":%u,\"fhz\":%.1f,\"scale\":%.2f,",
+            snap.arm_hold, snap.arm_backend, snap.filter_on, snap.filter_hz, snap.scale);
+        put("\"nogo\":{");
+        put_vec("c", snap.nogo_center, 3);
+        put(",\"r\":%.1f,\"on\":%u,\"ev\":%llu},", snap.nogo_radius, snap.nogo_active,
+            (unsigned long long)snap.nogo_events);
+        put_vec("q", snap.q_cmd.q, SB_NJ);
+        put(",");
+        put_vec("qm", snap.q_meas.q, SB_NJ);
+        put(",\"grip\":%.2f,", snap.q_meas.grip);
+        put_vec("tip", snap.tip_cmd, 3);
+        put(",");
+        put_vec("tipm", snap.tip_meas, 3);
+        put(",");
+        put_vec("hand", snap.hand_raw, 3);
+        put("},\"hist\":[");
+        for (int i = 0; i < SB_LAT_BINS; i++) {
+            put(i ? ",%llu" : "%llu", (unsigned long long)snap.lat_hist[i]);
+        }
+        put("],\"edges\":[");
+        for (int i = 0; i < SB_LAT_BINS - 1; i++) {
+            put(i ? ",%.0f" : "%.0f", sb_lat_edges_us[i]);
+        }
+        put("],\"win\":[");
+        for (uint64_t i = last_win; i < head; i++) {
+            const sb_win_t *w = &snap.win[i % SB_RING];
+            put("%s[%llu,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%u]",
+                i == last_win ? "" : ",", (unsigned long long)w->cycle,
+                w->lat_max_us, w->lat_avg_us, w->exec_max_us,
+                w->hand_raw[0], w->hand_raw[1], w->hand_raw[2],
+                w->tip_cmd[0], w->tip_cmd[1], w->tip_cmd[2], w->misses, w->hold);
+        }
+        last_win = head;
+        put("],\"safe\":{\"pid\":%d,\"state\":%u,\"hb\":%llu,\"gap\":[%.1f,%.1f],"
+            "\"faults\":%u,\"restarts\":%u,\"det\":%.3f,\"rec\":%.1f,\"why\":\"%s\","
+            "\"mw\":[%u,%u,%u,%u],\"wd\":%u},",
+            shm->safe_pid, shm->safe_state, (unsigned long long)shm->heartbeats,
+            shm->hb_gap_last_us, shm->hb_gap_max_us, shm->faults, shm->restarts,
+            shm->last_detect_ms, shm->last_recover_ms, shm->last_fault,
+            shm->miss_win_missed, shm->miss_win_limit, SB_MISS_WIN, shm->miss_win_worst,
+            shm->window_us);
+        put("\"ai\":{\"thr\":%u,\"req\":%d,\"inf\":%llu},",
+            shm->ai_threads, shm->cmd_ai_threads, (unsigned long long)shm->ai_inferences);
+        put("\"cmd\":{\"unsafe\":%d,\"hang\":%d}}", shm->cmd_unsafe_prio, hang_pid ? 1 : 0);
+
+        if (pos < sizeof(out)) {
+            sendto(tx, out, pos, 0, (struct sockaddr *)&dst, sizeof(dst));
+        }
+    }
+}
