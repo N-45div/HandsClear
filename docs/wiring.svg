@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1040" viewBox="0 0 1500 1040" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+  <rect width="1500" height="1040" fill="#ffffff"/>
+  <text x="30" y="42" font-size="26" font-weight="700" fill="#191919">SurgBot wiring - ESP32-S3, 2 joysticks, 4 servos, E-stop</text>
+  <text x="30" y="70" font-size="15" fill="#666666">GPIO numbers are provisional until checked against your board's pin labels. Joystick "+5V" pin goes to ESP32 3V3, never 5V.</text>
+
+  <!-- legend -->
+  <g font-size="14" fill="#191919">
+    <line x1="1060" y1="100" x2="1100" y2="100" stroke="#dc3c3d" stroke-width="4"/><text x="1108" y="105">+5V servo power</text>
+    <line x1="1260" y1="100" x2="1300" y2="100" stroke="#5a3a22" stroke-width="4"/><text x="1308" y="105">GND</text>
+    <line x1="1060" y1="128" x2="1100" y2="128" stroke="#8e44ad" stroke-width="4"/><text x="1108" y="133">3V3 joystick power</text>
+    <line x1="1260" y1="128" x2="1300" y2="128" stroke="#f47230" stroke-width="4"/><text x="1308" y="133">servo signal</text>
+    <line x1="1060" y1="156" x2="1100" y2="156" stroke="#257de0" stroke-width="4"/><text x="1108" y="161">joystick / button signal</text>
+  </g>
+
+  <!-- ================= wires (drawn first, under the parts) ================= -->
+  <g fill="none" stroke-width="3.5" stroke-linejoin="round">
+    <!-- joystick A -->
+    <path d="M330 190 H620" stroke="#5a3a22"/>
+    <path d="M330 220 H620" stroke="#8e44ad"/>
+    <path d="M330 250 H470 V320 H620" stroke="#257de0"/>
+    <path d="M330 280 H450 V370 H620" stroke="#257de0"/>
+    <path d="M330 310 H430 V520 H620" stroke="#257de0"/>
+    <!-- joystick B -->
+    <path d="M330 680 H590 V190" stroke="#5a3a22"/>
+    <path d="M330 710 H560 V220" stroke="#8e44ad"/>
+    <path d="M330 740 H410 V470 H620" stroke="#257de0"/>
+    <path d="M330 770 H390 V420 H620" stroke="#257de0"/>
+    <path d="M330 800 H370 V570 H620" stroke="#257de0"/>
+    <!-- E-stop -->
+    <path d="M330 900 H500 V620 H620" stroke="#257de0"/>
+    <path d="M330 940 H590 V680" stroke="#5a3a22"/>
+
+    <!-- servo buses -->
+    <path d="M1060 225 V900" stroke="#dc3c3d"/>
+    <path d="M1030 220 V900" stroke="#5a3a22"/>
+    <!-- ESP32 GND to servo GND bus (common ground) -->
+    <path d="M880 240 H1030" stroke="#5a3a22"/>
+    <!-- servo stubs: base y=200, shoulder 340, elbow 480, gripper 620 -->
+    <path d="M1100 220 H1030" stroke="#5a3a22"/><path d="M1100 245 H1060" stroke="#dc3c3d"/>
+    <path d="M1100 360 H1030" stroke="#5a3a22"/><path d="M1100 385 H1060" stroke="#dc3c3d"/>
+    <path d="M1100 500 H1030" stroke="#5a3a22"/><path d="M1100 525 H1060" stroke="#dc3c3d"/>
+    <path d="M1100 640 H1030" stroke="#5a3a22"/><path d="M1100 665 H1060" stroke="#dc3c3d"/>
+    <!-- servo signals -->
+    <path d="M1100 270 H1000 V320 H880" stroke="#f47230"/>
+    <path d="M1100 410 H980 V400 H880" stroke="#f47230"/>
+    <path d="M1100 550 H960 V480 H880" stroke="#f47230"/>
+    <path d="M1100 690 H940 V560 H880" stroke="#f47230"/>
+    <!-- USB -->
+    <path d="M750 660 V735" stroke="#666666" stroke-width="6"/>
+    <!-- adapter to jack -->
+    <path d="M1250 920 H1185" stroke="#191919" stroke-width="6"/>
+  </g>
+  <!-- junction dots -->
+  <g fill="#191919">
+    <circle cx="590" cy="190" r="6" fill="#5a3a22"/><circle cx="560" cy="220" r="6" fill="#8e44ad"/>
+    <circle cx="590" cy="680" r="6" fill="#5a3a22"/>
+    <circle cx="1030" cy="240" r="6" fill="#5a3a22"/>
+    <circle cx="1030" cy="220" r="6" fill="#5a3a22"/><circle cx="1060" cy="245" r="6" fill="#dc3c3d"/>
+    <circle cx="1030" cy="360" r="6" fill="#5a3a22"/><circle cx="1060" cy="385" r="6" fill="#dc3c3d"/>
+    <circle cx="1030" cy="500" r="6" fill="#5a3a22"/><circle cx="1060" cy="525" r="6" fill="#dc3c3d"/>
+    <circle cx="1030" cy="640" r="6" fill="#5a3a22"/><circle cx="1060" cy="665" r="6" fill="#dc3c3d"/>
+  </g>
+
+  <!-- ================= parts ================= -->
+  <!-- joystick A -->
+  <g>
+    <rect x="120" y="150" width="210" height="190" rx="10" fill="#1f1f1f"/>
+    <circle cx="200" cy="245" r="52" fill="#3a3a3a"/><circle cx="200" cy="245" r="34" fill="#4a4a4a"/>
+    <g font-size="13" fill="#ffffff" text-anchor="end">
+      <text x="322" y="195">GND</text><text x="322" y="225">+5V</text><text x="322" y="255">VRx</text><text x="322" y="285">VRy</text><text x="322" y="315">SW</text>
+    </g>
+    <text x="120" y="135" font-size="16" font-weight="700" fill="#191919">Joystick A - surgeon's hand</text>
+    <text x="120" y="362" font-size="13" fill="#666666">left/right + forward/back · press = clutch</text>
+  </g>
+  <!-- joystick B -->
+  <g>
+    <rect x="120" y="640" width="210" height="190" rx="10" fill="#1f1f1f"/>
+    <circle cx="200" cy="735" r="52" fill="#3a3a3a"/><circle cx="200" cy="735" r="34" fill="#4a4a4a"/>
+    <g font-size="13" fill="#ffffff" text-anchor="end">
+      <text x="322" y="685">GND</text><text x="322" y="715">+5V</text><text x="322" y="745">VRx</text><text x="322" y="775">VRy</text><text x="322" y="805">SW</text>
+    </g>
+    <text x="120" y="625" font-size="16" font-weight="700" fill="#191919">Joystick B - depth + gripper</text>
+    <text x="120" y="852" font-size="13" fill="#666666">up/down = height · left/right = open/close</text>
+  </g>
+  <!-- E-stop -->
+  <g>
+    <rect x="150" y="880" width="180" height="90" rx="8" fill="#f2c200"/>
+    <circle cx="210" cy="925" r="32" fill="#dc3c3d"/>
+    <g font-size="13" fill="#191919" text-anchor="end"><text x="322" y="905">NC</text><text x="322" y="945">NC</text></g>
+    <text x="150" y="992" font-size="16" font-weight="700" fill="#191919">E-stop (use the 2 NC screws)</text>
+    <text x="150" y="1012" font-size="13" fill="#666666">pressed or wire cut = STOP</text>
+  </g>
+
+  <!-- ESP32 board -->
+  <g>
+    <rect x="620" y="160" width="260" height="500" rx="12" fill="#1b4d7a"/>
+    <rect x="690" y="240" width="120" height="150" rx="6" fill="#c8ced6"/>
+    <text x="750" y="310" font-size="15" font-weight="700" fill="#1b4d7a" text-anchor="middle">ESP32-S3</text>
+    <text x="750" y="330" font-size="12" fill="#1b4d7a" text-anchor="middle">WROOM</text>
+    <g font-size="14" fill="#ffffff" font-weight="600">
+      <text x="632" y="195">GND</text><text x="632" y="225">3V3</text>
+      <text x="632" y="325">GPIO1</text><text x="632" y="375">GPIO2</text><text x="632" y="425">GPIO3</text>
+      <text x="632" y="475">GPIO14</text><text x="632" y="525">GPIO38</text><text x="632" y="575">GPIO39</text><text x="632" y="625">GPIO40</text>
+    </g>
+    <g font-size="14" fill="#ffffff" font-weight="600" text-anchor="end">
+      <text x="868" y="245">GND</text><text x="868" y="325">GPIO21</text><text x="868" y="405">GPIO47</text>
+      <text x="868" y="485">GPIO41</text><text x="868" y="565">GPIO42</text>
+    </g>
+    <rect x="725" y="645" width="50" height="20" rx="4" fill="#9aa3ad"/>
+    <text x="750" y="760" font-size="14" fill="#191919" text-anchor="middle">USB cable to laptop</text>
+    <text x="750" y="778" font-size="13" fill="#666666" text-anchor="middle">powers the ESP32 + link to QNX</text>
+  </g>
+
+  <!-- servos -->
+  <g font-size="15" font-weight="700" fill="#191919">
+    <g><rect x="1100" y="200" width="150" height="90" rx="8" fill="#2a2a2a"/><text x="1270" y="240">1 Base</text><text x="1270" y="260" font-size="13" font-weight="400" fill="#666666">rotate left/right</text></g>
+    <g><rect x="1100" y="340" width="150" height="90" rx="8" fill="#2a2a2a"/><text x="1270" y="380">2 Shoulder</text><text x="1270" y="400" font-size="13" font-weight="400" fill="#666666">arm up/down</text></g>
+    <g><rect x="1100" y="480" width="150" height="90" rx="8" fill="#2a2a2a"/><text x="1270" y="520">3 Elbow</text><text x="1270" y="540" font-size="13" font-weight="400" fill="#666666">reach in/out</text></g>
+    <g><rect x="1100" y="620" width="150" height="90" rx="8" fill="#2a2a2a"/><text x="1270" y="660">4 Gripper</text><text x="1270" y="680" font-size="13" font-weight="400" fill="#666666">open/close</text></g>
+    <g font-size="12" font-weight="400" fill="#ffffff">
+      <text x="1110" y="224">brown</text><text x="1110" y="249">red</text><text x="1110" y="274">orange</text>
+      <text x="1110" y="364">brown</text><text x="1110" y="389">red</text><text x="1110" y="414">orange</text>
+      <text x="1110" y="504">brown</text><text x="1110" y="529">red</text><text x="1110" y="554">orange</text>
+      <text x="1110" y="644">brown</text><text x="1110" y="669">red</text><text x="1110" y="694">orange</text>
+    </g>
+    <text x="1100" y="188" font-size="16">MG90S servos</text>
+  </g>
+  <text x="905" y="232" font-size="12" fill="#5a3a22" font-weight="700">common ground</text>
+
+  <!-- capacitor -->
+  <g>
+    <line x1="1030" y1="820" x2="1040" y2="820" stroke="#5a3a22" stroke-width="3"/>
+    <line x1="1050" y1="820" x2="1060" y2="820" stroke="#dc3c3d" stroke-width="3"/>
+    <line x1="1040" y1="806" x2="1040" y2="834" stroke="#191919" stroke-width="3"/>
+    <path d="M1050 806 Q1044 820 1050 834" fill="none" stroke="#191919" stroke-width="3"/>
+    <text x="1072" y="815" font-size="13" fill="#666666">optional 1000 µF capacitor</text>
+    <text x="1072" y="832" font-size="13" fill="#666666">(stripe/− side to GND)</text>
+  </g>
+
+  <!-- DC jack + adapter -->
+  <g>
+    <rect x="1005" y="890" width="180" height="70" rx="8" fill="#1f1f1f"/>
+    <rect x="1020" y="878" width="22" height="16" fill="#3a7d44"/><rect x="1050" y="878" width="22" height="16" fill="#3a7d44"/>
+    <text x="1031" y="917" font-size="14" fill="#ffffff" text-anchor="middle">−</text>
+    <text x="1061" y="917" font-size="14" fill="#ffffff" text-anchor="middle">+</text>
+    <text x="1095" y="945" font-size="13" fill="#ffffff" text-anchor="middle">DC jack (screw terminal)</text>
+    <rect x="1250" y="880" width="200" height="80" rx="10" fill="#2a2a2a"/>
+    <text x="1350" y="915" font-size="15" font-weight="700" fill="#ffffff" text-anchor="middle">5V 2A adapter</text>
+    <text x="1350" y="938" font-size="12" fill="#c8ced6" text-anchor="middle">use the 2.1 mm pin</text>
+  </g>
+
+  <!-- assembly order -->
+  <g>
+    <rect x="620" y="810" width="330" height="200" rx="10" fill="#f4f6f8" stroke="#c2c2c2"/>
+    <text x="638" y="840" font-size="16" font-weight="700" fill="#191919">Order of work</text>
+    <g font-size="14" fill="#191919">
+      <text x="638" y="868">1. servo_center sketch: each servo to 90°</text>
+      <text x="638" y="894">2. build the arm (QR video), joints at middle</text>
+      <text x="638" y="920">3. wire power first, check with no USB</text>
+      <text x="638" y="946">4. connect servo signals, then joysticks</text>
+      <text x="638" y="972">5. E-stop last (NC screws)</text>
+      <text x="638" y="998" fill="#666666">Never power servos from the ESP32 pins</text>
+    </g>
+  </g>
+</svg>
