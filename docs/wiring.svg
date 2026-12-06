@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1040" viewBox="0 0 1500 1040" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
   <rect width="1500" height="1040" fill="#ffffff"/>
   <text x="30" y="42" font-size="26" font-weight="700" fill="#191919">SurgBot wiring - ESP32-S3, 2 joysticks, 4 servos, E-stop</text>
-  <text x="30" y="70" font-size="15" fill="#666666">GPIO numbers are provisional until checked against your board's pin labels. Joystick "+5V" pin goes to ESP32 3V3, never 5V.</text>
+  <text x="30" y="70" font-size="15" fill="#666666">Pins checked against the ESP32-S3 N16R8 camera board (camera pins 4-13 and 15-18 left free). Joystick "+5V" pin goes to ESP32 3V3, never 5V.</text>
 
   <!-- legend -->
   <g font-size="14" fill="#191919">
