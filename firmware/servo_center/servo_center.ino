@@ -5,7 +5,7 @@
  * Wiring (one servo at a time):
  *   servo brown  -> adapter GND  AND  ESP32 GND   (grounds must be shared)
  *   servo red    -> adapter +5V                   (NOT the ESP32 5V/3V3 pin)
- *   servo orange -> ESP32 GPIO SERVO_PIN
+ *   servo yellow -> ESP32 GPIO SERVO_PIN    (orange on some servos)
  *
  * Open Serial Monitor at 115200 baud. The servo goes to 90 and stays there.
  *   c = center (90)   a = 45   b = 135   s = slow sweep 0..180..90

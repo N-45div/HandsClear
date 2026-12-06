@@ -118,10 +118,10 @@
     <g><rect x="1100" y="480" width="150" height="90" rx="8" fill="#2a2a2a"/><text x="1270" y="520">3 Elbow</text><text x="1270" y="540" font-size="13" font-weight="400" fill="#666666">reach in/out</text></g>
     <g><rect x="1100" y="620" width="150" height="90" rx="8" fill="#2a2a2a"/><text x="1270" y="660">4 Gripper</text><text x="1270" y="680" font-size="13" font-weight="400" fill="#666666">open/close</text></g>
     <g font-size="12" font-weight="400" fill="#ffffff">
-      <text x="1110" y="224">brown</text><text x="1110" y="249">red</text><text x="1110" y="274">orange</text>
-      <text x="1110" y="364">brown</text><text x="1110" y="389">red</text><text x="1110" y="414">orange</text>
-      <text x="1110" y="504">brown</text><text x="1110" y="529">red</text><text x="1110" y="554">orange</text>
-      <text x="1110" y="644">brown</text><text x="1110" y="669">red</text><text x="1110" y="694">orange</text>
+      <text x="1110" y="224">brown</text><text x="1110" y="249">red</text><text x="1110" y="274">yellow</text>
+      <text x="1110" y="364">brown</text><text x="1110" y="389">red</text><text x="1110" y="414">yellow</text>
+      <text x="1110" y="504">brown</text><text x="1110" y="529">red</text><text x="1110" y="554">yellow</text>
+      <text x="1110" y="644">brown</text><text x="1110" y="669">red</text><text x="1110" y="694">yellow</text>
     </g>
     <text x="1100" y="188" font-size="16">MG90S servos</text>
   </g>
