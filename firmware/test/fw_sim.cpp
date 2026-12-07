@@ -6,6 +6,9 @@
  *
  * The sketch is #included unchanged; the few Arduino calls it uses are
  * replaced by the fake below (time only moves when the test says so).
+ *
+ *   ./fw_sim --pty      (Linux/WSL) serve the fake board on a pseudo-terminal
+ *                       in real time, e.g. for host/tools/armlink.py
  */
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +16,13 @@
 #include <string>
 #include <deque>
 #include <vector>
+
+#include <fcntl.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
 
 /* ---- fake Arduino ---- */
 #define HIGH 1
@@ -42,10 +52,26 @@ static void rgbLedWrite(int, uint8_t r, uint8_t g, uint8_t b)
 struct FakeSerial {
     std::deque<char> in;
     std::string out;
+    int fd = -1;                    /* --pty: the pseudo-terminal master */
     void setTxBufferSize(size_t) {}
     void begin(unsigned long) {}
-    size_t write(const uint8_t *b, size_t n) { out.append((const char *)b, n); return n; }
-    int available() { return (int)in.size(); }
+    size_t write(const uint8_t *b, size_t n)
+    {
+        if (fd >= 0) {
+            return ::write(fd, b, n) < 0 ? 0 : n;   /* nobody listening: drop */
+        }
+        out.append((const char *)b, n);
+        return n;
+    }
+    int available()
+    {
+        char tmp[256];
+        ssize_t r;
+        while (fd >= 0 && (r = ::read(fd, tmp, sizeof tmp)) > 0) {
+            in.insert(in.end(), tmp, tmp + r);
+        }
+        return (int)in.size();
+    }
     int read() { char c = in.front(); in.pop_front(); return (unsigned char)c; }
 } Serial;
 
@@ -103,8 +129,46 @@ static void follow(int ms, uint16_t &seq, int a, int b, int c, int d)
     }
 }
 
-int main()
+/* Real-time fake board on a pty: sticks centred, E-stop closed. Pressing the
+ * E-stop is simulated by touching /tmp/fw_sim_estop. */
+static int pty_main()
 {
+    int m = posix_openpt(O_RDWR | O_NOCTTY);
+    if (m < 0 || grantpt(m) || unlockpt(m)) {
+        perror("pty");
+        return 1;
+    }
+    fcntl(m, F_SETFL, O_NONBLOCK);
+    /* Raw mode, like a real UART: no echo of our own output back to us. */
+    int sl = open(ptsname(m), O_RDWR | O_NOCTTY);
+    termios tio;
+    if (sl >= 0 && tcgetattr(sl, &tio) == 0) {
+        cfmakeraw(&tio);
+        tcsetattr(sl, TCSANOW, &tio);
+    }
+    printf("%s\n", ptsname(m));
+    fflush(stdout);
+    Serial.fd = m;
+    for (int p : JOY_PIN) fake_adc[p] = 2048;
+    fake_pin[38] = fake_pin[39] = HIGH;
+    timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    setup();
+    for (;;) {
+        timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        fake_ms = (uint32_t)((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
+        fake_pin[ESTOP_PIN] = access("/tmp/fw_sim_estop", F_OK) == 0 ? HIGH : LOW;
+        loop();
+        usleep(500);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && strcmp(argv[1], "--pty") == 0) {
+        return pty_main();
+    }
     uint16_t seq = 1;
     for (int p : JOY_PIN) fake_adc[p] = 2048;
     fake_pin[ESTOP_PIN] = LOW;             /* NC switch closed */
