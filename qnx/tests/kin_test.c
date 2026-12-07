@@ -1,0 +1,94 @@
+/*
+ * kin_test.c - self-test for the arm kinematics (run on the QNX target).
+ *
+ *   1. build pose (servos at 90 deg) lands where the geometry says
+ *   2. IK -> FK round trip over the reachable workspace is exact
+ *   3. the demo start point and the no-go zone are reachable without clamping
+ *   4. unreachable targets are clamped, never NaN
+ */
+#include <math.h>
+#include <stdio.h>
+
+#include "kin.h"
+
+#define DEG(x) ((float)((x) * M_PI / 180.0))
+
+static int fails;
+
+static void check(int ok, const char *what)
+{
+    printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) {
+        fails++;
+    }
+}
+
+static float dist3(const float a[3], const float b[3])
+{
+    return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) +
+                 (a[2] - b[2]) * (a[2] - b[2]));
+}
+
+int main(void)
+{
+    sb_geom_t g;
+    sb_geom_default(&g);
+    printf("geometry: base_h %.0f  l1 %.0f  l2 %.0f mm\n", g.base_h, g.l1, g.l2);
+
+    /* 1. build pose: First_Arm up, Second_Arm level */
+    float qb[SB_NJ] = { 0.0f, DEG(90), DEG(-90) };
+    float tip[3], want[3] = { g.l2, 0.0f, g.base_h + g.l1 };
+    sb_fk(&g, qb, tip);
+    check(dist3(tip, want) < 0.01f, "build pose: tip at (l2, 0, base_h + l1)");
+
+    /* 2. round trip over a grid; count reachable points */
+    int n = 0, reach = 0, bad = 0;
+    float worst = 0.0f;
+    for (float x = 40; x <= 240; x += 10) {
+        for (float y = -120; y <= 120; y += 10) {
+            for (float z = 5; z <= 220; z += 10) {
+                float p[3] = { x, y, z }, q[SB_NJ], back[3];
+                n++;
+                if (sb_ik(&g, p, q) != 0) {
+                    continue;
+                }
+                reach++;
+                sb_fk(&g, q, back);
+                float e = dist3(p, back);
+                if (e > worst) {
+                    worst = e;
+                }
+                if (e > 0.05f) {
+                    bad++;
+                }
+            }
+        }
+    }
+    printf("      %d of %d grid points reachable, worst round-trip error %.4f mm\n",
+           reach, n, worst);
+    check(reach > n / 10 && bad == 0, "IK -> FK round trip within 0.05 mm");
+
+    /* 3. demo points */
+    float start[3] = { 130.0f, 0.0f, 40.0f }, nogo[3] = { 110.0f, 22.0f, 36.0f }, q[SB_NJ];
+    check(sb_ik(&g, start, q) == 0, "demo start (130, 0, 40) reachable");
+    printf("      joints there: base %.1f  shoulder %.1f  elbow %.1f deg\n",
+           q[0] * 180 / M_PI, q[1] * 180 / M_PI, q[2] * 180 / M_PI);
+    check(sb_ik(&g, nogo, q) == 0, "no-go centre (110, 22, 36) reachable");
+
+    /* 4. out of reach / below the floor: clamped and finite */
+    float far[3] = { 400.0f, 0.0f, 50.0f }, low[3] = { 120.0f, 0.0f, -30.0f };
+    int c1 = sb_ik(&g, far, q);
+    int finite = isfinite(q[0]) && isfinite(q[1]) && isfinite(q[2]);
+    int c2 = sb_ik(&g, low, q);
+    finite = finite && isfinite(q[0]) && isfinite(q[1]) && isfinite(q[2]);
+    check(c1 == 1 && c2 == 1 && finite, "unreachable targets clamped, no NaN");
+    for (int i = 0; i < SB_NJ; i++) {
+        if (q[i] < g.qmin[i] - 1e-4f || q[i] > g.qmax[i] + 1e-4f) {
+            finite = 0;
+        }
+    }
+    check(finite, "clamped joints stay inside limits");
+
+    printf("%s\n", fails ? "KIN TEST FAILED" : "kin test passed");
+    return fails ? 1 : 0;
+}

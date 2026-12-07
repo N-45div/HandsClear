@@ -8,16 +8,16 @@
 
 void sb_geom_default(sb_geom_t *g)
 {
-    /* Typical small 4-DOF desktop arm; replace with measured values once the
-     * physical arm is assembled. */
-    g->base_h = 70.0f;
-    g->l1 = 90.0f;
-    g->l2 = 90.0f;
-    g->l3 = 50.0f;
-    g->qmin[0] = DEG(-90);  g->qmax[0] = DEG(90);
-    g->qmin[1] = DEG(0);    g->qmax[1] = DEG(150);
-    g->qmin[2] = DEG(-160); g->qmax[2] = DEG(0);
-    g->qmin[3] = DEG(-160); g->qmax[3] = DEG(70);
+    /* Bench Robotics mini arm. Lengths are estimates from photos until the
+     * assembled arm is measured; limits are the servo's +-60 deg around the
+     * build pose (servo 90 deg), the safe default until the real range is
+     * tested on the hardware. */
+    g->base_h = 55.0f;
+    g->l1 = 110.0f;
+    g->l2 = 120.0f;
+    g->qmin[0] = DEG(-70);  g->qmax[0] = DEG(70);
+    g->qmin[1] = DEG(30);   g->qmax[1] = DEG(150);
+    g->qmin[2] = DEG(-150); g->qmax[2] = DEG(-30);
     g->z_min = 5.0f;
 }
 
@@ -25,9 +25,8 @@ void sb_fk(const sb_geom_t *g, const float q[SB_NJ], float tip[3])
 {
     float a1 = q[1];
     float a2 = q[1] + q[2];
-    float a3 = q[1] + q[2] + q[3];
-    float r = g->l1 * cosf(a1) + g->l2 * cosf(a2) + g->l3 * cosf(a3);
-    float z = g->base_h + g->l1 * sinf(a1) + g->l2 * sinf(a2) + g->l3 * sinf(a3);
+    float r = g->l1 * cosf(a1) + g->l2 * cosf(a2);
+    float z = g->base_h + g->l1 * sinf(a1) + g->l2 * sinf(a2);
     tip[0] = r * cosf(q[0]);
     tip[1] = r * sinf(q[0]);
     tip[2] = z;
@@ -51,9 +50,9 @@ int sb_ik(const sb_geom_t *g, const float tip[3], float q[SB_NJ])
     float r = sqrtf(x * x + y * y);
     float q0 = atan2f(y, x);
 
-    /* Tool points straight down, so the wrist sits l3 above the tip. */
+    /* Two-link planar problem in the arm's vertical plane. */
     float wr = r;
-    float wz = z + g->l3 - g->base_h;
+    float wz = z - g->base_h;
 
     float d2 = wr * wr + wz * wz;
     float D = (d2 - g->l1 * g->l1 - g->l2 * g->l2) / (2.0f * g->l1 * g->l2);
@@ -62,9 +61,8 @@ int sb_ik(const sb_geom_t *g, const float tip[3], float q[SB_NJ])
 
     float q2 = -acosf(D);   /* elbow-up solution */
     float q1 = atan2f(wz, wr) - atan2f(g->l2 * sinf(q2), g->l1 + g->l2 * cosf(q2));
-    float q3 = (float)(-M_PI / 2.0) - q1 - q2;
 
-    float out[SB_NJ] = { q0, q1, q2, q3 };
+    float out[SB_NJ] = { q0, q1, q2 };
     for (int i = 0; i < SB_NJ; i++) {
         float c = clampf(out[i], g->qmin[i], g->qmax[i]);
         if (c != out[i]) {

@@ -38,7 +38,7 @@
 #define SB_WIN_CYCLES       10           /* one dashboard sample per 10 ms */
 
 /* ---- arm ---- */
-#define SB_NJ 4   /* base yaw, shoulder pitch, elbow pitch, wrist pitch */
+#define SB_NJ 3   /* base yaw, shoulder pitch, elbow pitch (+ gripper below) */
 
 typedef struct {
     float q[SB_NJ];   /* radians */
@@ -94,7 +94,7 @@ typedef union {
 
 /* ---- shared memory ---- */
 #define SB_MAGIC      0x53424f54u   /* "SBOT" */
-#define SB_VERSION    2u
+#define SB_VERSION    3u
 #define SB_MISS_WIN   128u   /* safetymon deadline-miss window, periods */
 #define SB_LAT_BINS   12
 #define SB_RING       1024

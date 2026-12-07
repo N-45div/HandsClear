@@ -16,7 +16,7 @@ KIN    := common/kin.c
 HDRS   := common/surgbot.h common/kin.h
 
 BINS := $(OUT)/devarm $(OUT)/armctl $(OUT)/safetymon $(OUT)/telemetry $(OUT)/aiload \
-        $(OUT)/vcpu_spin
+        $(OUT)/vcpu_spin $(OUT)/kin_test
 
 all: $(BINS)
 
@@ -40,6 +40,9 @@ $(OUT)/aiload: aiload/aiload.c $(COMMON) $(HDRS) | $(OUT)
 
 $(OUT)/vcpu_spin: vcpuspin/vcpu_spin.c | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ vcpuspin/vcpu_spin.c
+
+$(OUT)/kin_test: tests/kin_test.c $(KIN) $(HDRS) | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ tests/kin_test.c $(KIN) $(LDLIBS)
 
 clean:
 	rm -rf build

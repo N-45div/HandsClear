@@ -5,17 +5,22 @@
 #include "surgbot.h"
 
 /*
- * 4-DOF arm: base yaw (q0), then shoulder (q1), elbow (q2) and wrist (q3)
- * pitch joints in a vertical plane. q1 is measured up from horizontal,
- * q2 and q3 relative to the previous link. The tool is kept pointing
- * straight down (q1 + q2 + q3 = -90 deg), like an instrument entering tissue.
- * All lengths in mm, angles in radians.
+ * Bench Robotics 4-DOF mini arm: base yaw (q0), shoulder pitch (q1) and
+ * elbow pitch (q2), plus a gripper that does not move the tip.
+ *
+ *   q0  base yaw, 0 = straight ahead (+x), positive towards +y
+ *   q1  First_Arm angle above horizontal, 90 deg = straight up
+ *   q2  Second_Arm angle relative to First_Arm, so the forearm's absolute
+ *       pitch is q1 + q2 (build pose: q1 = 90, q2 = -90, forearm level)
+ *
+ * Three joints place the tip anywhere in the workspace (position only; the
+ * instrument's orientation follows the forearm). All lengths in mm, angles
+ * in radians. The tip is the point between the gripper jaws.
  */
 typedef struct {
     float base_h;   /* table to shoulder axis */
-    float l1;       /* shoulder to elbow */
-    float l2;       /* elbow to wrist */
-    float l3;       /* wrist to tool tip */
+    float l1;       /* shoulder axis to elbow axis (First_Arm) */
+    float l2;       /* elbow axis to gripper tip (Second_Arm + gripper) */
     float qmin[SB_NJ];
     float qmax[SB_NJ];
     float z_min;    /* tip may not go below this (table / tissue floor) */
@@ -23,7 +28,8 @@ typedef struct {
 
 void sb_geom_default(sb_geom_t *g);
 void sb_fk(const sb_geom_t *g, const float q[SB_NJ], float tip[3]);
-/* Returns 0 if reachable, 1 if the target had to be clamped. */
+/* Elbow-up solution. Returns 0 if reachable, 1 if the target or a joint had
+ * to be clamped (the arm then goes as close as it can). */
 int  sb_ik(const sb_geom_t *g, const float tip[3], float q[SB_NJ]);
 
 /* Second-order Butterworth low-pass, one biquad per axis (double precision:
