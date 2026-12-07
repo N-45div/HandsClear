@@ -16,7 +16,10 @@ KIN    := common/kin.c
 HDRS   := common/surgbot.h common/kin.h
 
 BINS := $(OUT)/devarm $(OUT)/armctl $(OUT)/safetymon $(OUT)/telemetry $(OUT)/aiload \
-        $(OUT)/vcpu_spin $(OUT)/kin_test
+        $(OUT)/vcpu_spin $(OUT)/kin_test $(OUT)/proto_test
+
+# Serial protocol shared with the ESP32 firmware (header only).
+PROTO  := ../firmware/surgbot_arm/sbproto.h
 
 all: $(BINS)
 
@@ -43,6 +46,9 @@ $(OUT)/vcpu_spin: vcpuspin/vcpu_spin.c | $(OUT)
 
 $(OUT)/kin_test: tests/kin_test.c $(KIN) $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ tests/kin_test.c $(KIN) $(LDLIBS)
+
+$(OUT)/proto_test: tests/proto_test.c $(PROTO) | $(OUT)
+	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ tests/proto_test.c
 
 clean:
 	rm -rf build
