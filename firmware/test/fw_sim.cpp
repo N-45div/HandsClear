@@ -1,0 +1,218 @@
+/*
+ * fw_sim.cpp - runs the real surgbot_arm.ino on a PC against a fake board,
+ * so the safety behaviour can be tested before any wiring exists.
+ *
+ *   g++ -std=gnu++17 -Wall -Wextra -o fw_sim firmware/test/fw_sim.cpp && ./fw_sim
+ *
+ * The sketch is #included unchanged; the few Arduino calls it uses are
+ * replaced by the fake below (time only moves when the test says so).
+ */
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <deque>
+#include <vector>
+
+/* ---- fake Arduino ---- */
+#define HIGH 1
+#define LOW 0
+#define INPUT_PULLUP 2
+#define ADC_11db 3
+
+static uint32_t fake_ms;
+static int fake_pin[64];            /* digital level per pin */
+static int fake_adc[64];            /* analog value per pin */
+static uint32_t fake_duty[64];
+static uint32_t fake_led;
+
+static uint32_t millis() { return fake_ms; }
+static void pinMode(int, int) {}
+static int digitalRead(int p) { return fake_pin[p]; }
+static int analogRead(int p) { return fake_adc[p]; }
+static void analogReadResolution(int) {}
+static void analogSetPinAttenuation(int, int) {}
+static bool ledcAttach(int, int, int) { return true; }
+static bool ledcWrite(int p, uint32_t d) { fake_duty[p] = d; return true; }
+static void rgbLedWrite(int, uint8_t r, uint8_t g, uint8_t b)
+{
+    fake_led = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+}
+
+struct FakeSerial {
+    std::deque<char> in;
+    std::string out;
+    void setTxBufferSize(size_t) {}
+    void begin(unsigned long) {}
+    size_t write(const uint8_t *b, size_t n) { out.append((const char *)b, n); return n; }
+    int available() { return (int)in.size(); }
+    int read() { char c = in.front(); in.pop_front(); return (unsigned char)c; }
+} Serial;
+
+#include "../surgbot_arm/surgbot_arm.ino"
+
+/* ---- test helpers ---- */
+static int fails;
+
+static void check(bool ok, const char *what)
+{
+    printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) fails++;
+}
+
+static void send(const char *s) { for (; *s; s++) Serial.in.push_back(*s); }
+
+static void send_j(uint16_t seq, int a, int b, int c, int d)
+{
+    char buf[SBP_LINE_MAX];
+    int16_t v[4] = { (int16_t)a, (int16_t)b, (int16_t)c, (int16_t)d };
+    sbp_make_j(buf, sizeof buf, seq, v);
+    send(buf);
+}
+
+/* Advance time by ms, calling loop() every millisecond like the real board. */
+static void run(int ms)
+{
+    for (int i = 0; i < ms; i++) {
+        fake_ms++;
+        loop();
+    }
+}
+
+/* Last S frame the board sent. */
+static sbp_status_t last_status()
+{
+    sbp_status_t st{};
+    size_t end = Serial.out.rfind("\nS,");
+    size_t start = end == std::string::npos ? 0 : end + 1;
+    size_t nl = Serial.out.find('\n', start);
+    std::string line = Serial.out.substr(start, nl - start);
+    int body = sbp_check(line.c_str(), line.size());
+    if (body < 0 || sbp_parse_status(line.c_str(), (size_t)body, &st) != 0) {
+        printf("      (could not parse last S line: %s)\n", line.c_str());
+    }
+    return st;
+}
+
+/* Follow the host for ms milliseconds, sending J every 10 ms. */
+static void follow(int ms, uint16_t &seq, int a, int b, int c, int d)
+{
+    for (int t = 0; t < ms; t += 10) {
+        send_j(seq++, a, b, c, d);
+        run(10);
+    }
+}
+
+int main()
+{
+    uint16_t seq = 1;
+    for (int p : JOY_PIN) fake_adc[p] = 2048;
+    fake_pin[ESTOP_PIN] = LOW;             /* NC switch closed */
+    fake_pin[38] = fake_pin[39] = HIGH;    /* buttons released */
+
+    setup();
+    check(Serial.out.rfind("I,surgbot_arm,1,200,1600,", 0) == 0, "boot: I line with limits");
+    run(50);
+    sbp_status_t st = last_status();
+    check(st.servo[0] == 900 && st.servo[3] == 900, "boot: servos in build pose (90 deg)");
+    check(st.flags == SBP_F_WAITING && fake_led == 0x000020, "boot: waiting for host, LED blue");
+    check(st.joy[0] == 0 && st.joy[3] == 0, "boot: joystick centres calibrated to 0");
+
+    /* follow, with slew limit */
+    send_j(seq++, 1000, 900, 900, 900);
+    run(10);
+    st = last_status();
+    check(st.servo[0] == 925, "J: base moves 2.5 deg per 10 ms (slew limit)");
+    follow(100, seq, 1000, 900, 900, 900);
+    st = last_status();
+    check(st.servo[0] == 1000 && st.flags == 0 && fake_led == 0x002000,
+          "J: target reached, following, LED green");
+    check(st.jseq == (uint32_t)(seq - 1), "J: last accepted seq reported");
+
+    /* hard limits */
+    follow(600, seq, 1800, 0, 900, 900);
+    st = last_status();
+    check(st.servo[0] == 1600 && st.servo[1] == 300 && (st.flags & SBP_F_CLAMPED),
+          "limits: 180/0 deg clamped to 160/30, CLAMPED flag");
+    follow(600, seq, 900, 900, 900, 900);
+
+    /* checksum */
+    uint16_t bad0 = last_status().bad;
+    send("J,999,1500,900,900,900*00\n");
+    send("J,999,1500,900,900,900\n");
+    run(30);
+    st = last_status();
+    check(st.bad == (uint32_t)bad0 + 2 && st.jseq != 999, "bad checksum / no checksum: J dropped, counted");
+
+    /* link watchdog */
+    follow(50, seq, 1500, 900, 900, 900);
+    run(120);
+    int16_t at = last_status().servo[0];
+    run(200);
+    st = last_status();
+    check((st.flags & SBP_F_LINK) && st.servo[0] == at && st.servo[0] < 1500,
+          "link: no J for 100 ms -> LINK flag, servos frozen mid-move");
+    follow(200, seq, 1500, 900, 900, 900);
+    st = last_status();
+    check(!(st.flags & SBP_F_LINK) && st.servo[0] == 1500, "link: recovers when J frames return");
+
+    /* E-stop */
+    fake_pin[ESTOP_PIN] = HIGH;            /* pressed (or wire cut) */
+    send_j(seq++, 600, 900, 900, 900);
+    run(10);
+    st = last_status();
+    check((st.flags & (SBP_F_ESTOP | SBP_F_LATCHED)) == (SBP_F_ESTOP | SBP_F_LATCHED) &&
+          st.servo[0] == 1500 && fake_led == 0x200000,
+          "estop: first sample latches, servos frozen, LED red");
+    follow(100, seq, 600, 900, 900, 900);
+    check(last_status().servo[0] == 1500, "estop: J frames ignored while pressed");
+    fake_pin[ESTOP_PIN] = LOW;             /* released */
+    send("R\n");
+    run(10);
+    check(last_status().flags & SBP_F_LATCHED, "estop: R refused until switch closed 50 ms");
+    follow(100, seq, 600, 900, 900, 900);
+    st = last_status();
+    check((st.flags & SBP_F_LATCHED) && !(st.flags & SBP_F_ESTOP) && st.servo[0] == 1500,
+          "estop: still latched after release, arm still frozen");
+    send("R\n");
+    follow(400, seq, 600, 900, 900, 900);
+    st = last_status();
+    check(!(st.flags & SBP_F_LATCHED) && st.servo[0] == 600, "estop: R clears latch, arm follows");
+
+    /* hold */
+    send("H\n");
+    for (int t = 0; t < 100; t += 10) { send("H\n"); run(10); }
+    st = last_status();
+    check((st.flags & SBP_F_HOLD) && !(st.flags & SBP_F_LINK) && st.servo[0] == 600,
+          "H: arm held, H lines keep the link alive");
+
+    /* buttons */
+    fake_pin[38] = LOW;
+    run(30);
+    check(last_status().btn == SBP_BTN_A, "button A (clutch) reported");
+    fake_pin[38] = HIGH;
+    run(30);
+
+    /* local jog */
+    send("L\n");
+    fake_adc[JOY_PIN[0]] = 4095;           /* A x full right */
+    run(100);
+    st = last_status();
+    check((st.flags & SBP_F_LOCAL) && st.servo[0] > 680 && st.servo[0] <= 700 &&
+          fake_led == 0x181000, "local jog: full stick moves base 10 deg in 100 ms, LED yellow");
+    run(2000);
+    check(last_status().servo[0] == 1600, "local jog: stops at the base limit");
+    fake_adc[JOY_PIN[0]] = 2048;
+    follow(50, seq, 1600, 900, 900, 900);
+    check(!(last_status().flags & SBP_F_LOCAL), "J frame ends local mode");
+
+    /* garbage */
+    std::string junk(300, 'x');
+    send(junk.c_str());
+    send("\n?\n");
+    run(10);
+    check(Serial.out.find("\nI,surgbot_arm") != std::string::npos, "overlong line dropped, ? still answered");
+
+    printf("%s\n", fails ? "FIRMWARE SIM FAILED" : "firmware sim passed");
+    return fails ? 1 : 0;
+}
