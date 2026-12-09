@@ -38,7 +38,7 @@
 #include <string.h>
 
 #define SBP_VERSION     1
-#define SBP_BAUD        921600
+#define SBP_BAUD        115200     /* QEMU's 16550 UART tops out here */
 #define SBP_NSERVO      4          /* base, shoulder, elbow, gripper */
 #define SBP_LINE_MAX    96         /* longest line incl. "*HH\n" */
 #define SBP_STATUS_MS   10         /* arm sends S every 10 ms */

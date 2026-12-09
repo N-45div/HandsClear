@@ -21,7 +21,7 @@ import sys
 import time
 from functools import reduce
 
-BAUD = 921600
+BAUD = 115200
 NAMES = ["base", "shoulder", "elbow", "gripper"]
 FLAGS = [(0x01, "ESTOP"), (0x02, "LATCHED"), (0x04, "LINK-LOST"), (0x08, "LOCAL"),
          (0x10, "CLAMPED"), (0x20, "HOLD"), (0x40, "WAITING")]

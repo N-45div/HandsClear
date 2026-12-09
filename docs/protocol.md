@@ -1,7 +1,7 @@
 # Arm board serial protocol
 
 The QNX controller and the ESP32-S3 arm board talk over USB serial at
-921600 baud. The protocol lives in one header-only C file,
+115200 baud (the fastest the QEMU target's emulated UART supports; a status line every 10 ms uses about 70% of it). The protocol lives in one header-only C file,
 [firmware/surgbot_arm/sbproto.h](../firmware/surgbot_arm/sbproto.h). The
 firmware and the QNX driver both include it, so the two sides cannot drift
 apart.
