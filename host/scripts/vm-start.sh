@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Boot the QNX QEMU target headless (KVM) and wait until SSH answers.
 # Run net-setup.sh (as root) first.
+#
+#   ARM_SERIAL  what to connect to the target's second serial port (COM2,
+#               /dev/ser2 on QNX), where devarm -s talks to the arm board:
+#                 /dev/ttyACM0            the ESP32 passed into WSL (usbipd)
+#                 /dev/pts/N              the simulated board (fw_sim --pty)
+#                 tcp:127.0.0.1:7000,server,nowait   bridge from Windows
+#               Unset: no arm board, devarm uses its simulator.
 set -euo pipefail
 
 SDP="${QNX_SDP:-$HOME/qnx800}"
@@ -18,6 +25,13 @@ if [ -f output/qemu.pid ] && kill -0 "$(cat output/qemu.pid)" 2>/dev/null; then
 else
     # shellcheck disable=SC1091
     source "$SDP/qnxsdp-env.sh" >/dev/null
+    # mkqnximage's runimage appends local/qemu-options at boot (no rebuild).
+    if [ -n "${ARM_SERIAL:-}" ]; then
+        echo "-serial $ARM_SERIAL" > local/qemu-options
+        echo "arm board on the target's second serial port: $ARM_SERIAL"
+    else
+        rm -f local/qemu-options
+    fi
     mkqnximage --run=-h
 fi
 

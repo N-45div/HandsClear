@@ -8,7 +8,10 @@
  * replaced by the fake below (time only moves when the test says so).
  *
  *   ./fw_sim --pty      (Linux/WSL) serve the fake board on a pseudo-terminal
- *                       in real time, e.g. for host/tools/armlink.py
+ *                       in real time, e.g. for host/tools/armlink.py or as the
+ *                       QNX VM's second serial port. Touch /tmp/fw_sim_estop to
+ *                       press the E-stop; write "ax ay bx by btnA btnB" to
+ *                       /tmp/fw_sim_joy to move the sticks.
  */
 #include <cstdint>
 #include <cstdio>
@@ -159,6 +162,23 @@ static int pty_main()
         clock_gettime(CLOCK_MONOTONIC, &t);
         fake_ms = (uint32_t)((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
         fake_pin[ESTOP_PIN] = access("/tmp/fw_sim_estop", F_OK) == 0 ? HIGH : LOW;
+        /* Sticks and buttons: /tmp/fw_sim_joy holds "ax ay bx by btnA btnB"
+         * with sticks in -1000..1000. No file = hands off. */
+        static uint32_t joy_check;
+        if (fake_ms - joy_check >= 20) {
+            joy_check = fake_ms;
+            int v[6] = { 0, 0, 0, 0, 0, 0 };
+            FILE *f = fopen("/tmp/fw_sim_joy", "r");
+            if (f) {
+                if (fscanf(f, "%d %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) < 4) {
+                    memset(v, 0, sizeof v);
+                }
+                fclose(f);
+            }
+            for (int k = 0; k < 4; k++) fake_adc[JOY_PIN[k]] = 2048 + v[k] * 2047 / 1000;
+            fake_pin[38] = v[4] ? LOW : HIGH;
+            fake_pin[39] = v[5] ? LOW : HIGH;
+        }
         loop();
         usleep(500);
     }
