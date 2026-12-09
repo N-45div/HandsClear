@@ -60,6 +60,11 @@ int sb_ik(const sb_geom_t *g, const float tip[3], float q[SB_NJ])
     if (D < -1.0f) { D = -1.0f; clamped = 1; }
 
     float q2 = -acosf(D);   /* elbow-up solution */
+    float q2c = clampf(q2, g->qmin[2], g->qmax[2]);
+    if (q2c != q2) {
+        clamped = 1;
+        q2 = q2c;   /* aim the shoulder for the elbow angle we can actually reach */
+    }
     float q1 = atan2f(wz, wr) - atan2f(g->l2 * sinf(q2), g->l1 + g->l2 * cosf(q2));
 
     float out[SB_NJ] = { q0, q1, q2 };

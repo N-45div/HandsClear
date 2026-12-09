@@ -89,6 +89,25 @@ int main(void)
     }
     check(finite, "clamped joints stay inside limits");
 
+    /* 5. out of reach: the tip stops on the line from the shoulder towards the
+     * target (it must not dip when the elbow limit is hit) */
+    float worst_dir = 0.0f;
+    float targets[3][3] = { { 260.0f, 0.0f, 200.0f }, { 220.0f, 40.0f, 250.0f },
+                            { 150.0f, -30.0f, 300.0f } };
+    for (int k = 0; k < 3; k++) {
+        float tq[SB_NJ], tp[3];
+        sb_ik(&g, targets[k], tq);
+        sb_fk(&g, tq, tp);
+        float ra = sqrtf(targets[k][0] * targets[k][0] + targets[k][1] * targets[k][1]);
+        float rb = sqrtf(tp[0] * tp[0] + tp[1] * tp[1]);
+        float da = atan2f(targets[k][2] - g.base_h, ra) - atan2f(tp[2] - g.base_h, rb);
+        if (fabsf(da) > worst_dir) {
+            worst_dir = fabsf(da);
+        }
+    }
+    printf("      out-of-reach direction error %.2f deg\n", worst_dir * 180 / M_PI);
+    check(worst_dir < DEG(0.5), "out of reach: tip points at the target, no dip");
+
     printf("%s\n", fails ? "KIN TEST FAILED" : "kin test passed");
     return fails ? 1 : 0;
 }
