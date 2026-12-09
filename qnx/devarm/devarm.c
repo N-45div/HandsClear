@@ -11,19 +11,27 @@
  * the priority of the client that sent it: the 1 kHz controller is served at
  * its real-time priority, the dashboard telemetry at its low priority.
  *
- * Backends: "sim" (default) models servo dynamics and generates a surgeon's
- * hand motion with physiological tremor. The serial backend for the ESP32
- * arm controller is added in a later milestone.
+ * Backends:
+ *   sim     (default) models servo dynamics and generates a surgeon's hand
+ *           motion with physiological tremor.
+ *   serial  (-s /dev/serN) drives the ESP32-S3 arm board over the protocol in
+ *           firmware/surgbot_arm/sbproto.h. The board's joysticks become the
+ *           surgeon's hand, its E-stop becomes SB_HOLD_ESTOP, and a silent
+ *           board becomes SB_HOLD_LINK.
  *
  * The arm starts in SB_HOLD_SAFETY: it does not move until the safety
  * monitor has seen a healthy controller and releases the hold (-n disables
  * that, for testing devarm on its own).
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
 #include <unistd.h>
 #include <sys/dispatch.h>
 #include <sys/iofunc.h>
@@ -31,24 +39,27 @@
 
 #include "surgbot.h"
 #include "kin.h"
+#include "sbproto.h"
+
+#define DEG2RAD(x) ((float)((x) * M_PI / 180.0))
+#define RAD2DEG(x) ((float)((x) * 180.0 / M_PI))
 
 static struct {
     sb_geom_t   geom;
+    uint32_t    backend;
     sb_joints_t cmd;
     sb_joints_t meas;
     sb_input_t  input;
-    uint32_t    hold;
+    uint32_t    hold;        /* software holds: SB_HOLD_SAFETY, client holds */
+    uint32_t    board_hold;  /* serial backend: SB_HOLD_ESTOP / SB_HOLD_LINK */
+    uint32_t    link_age_us;
     uint64_t    t0_ns;
     uint64_t    t_last_ns;
     uint32_t    rng;
+    float       tremor_mm;   /* synthetic tremor added to the hand (-T) */
 } g;
 
-/* ---------------- simulation backend ---------------- */
-
-#define SIM_TAU_S     0.015   /* servo response time constant */
-#define SIM_VMAX      8.0     /* servo max speed, rad/s */
-
-static double sim_noise(void)
+static double noise(void)
 {
     /* Cheap approximately-gaussian noise: sum of uniforms. */
     double s = 0.0;
@@ -59,19 +70,33 @@ static double sim_noise(void)
     return s - 2.0;   /* mean 0, sd ~0.58 */
 }
 
+/* 9 Hz physiological tremor of amplitude a (mm) at time t (s). */
+static void tremor(double t, double a, float out[3])
+{
+    double tr = 2.0 * M_PI * 9.0 * t;
+    out[0] = (float)(a * sin(tr) + 0.16 * a * noise());
+    out[1] = (float)(a * sin(tr + 1.3) + 0.16 * a * noise());
+    out[2] = (float)(0.5 * a * sin(tr + 2.1) + 0.16 * a * noise());
+}
+
+/* ---------------- simulation backend ---------------- */
+
+#define SIM_TAU_S     0.015   /* servo response time constant */
+#define SIM_VMAX      8.0     /* servo max speed, rad/s */
+
 /* Operator hand: slow figure-like path (voluntary motion, < 0.5 Hz) plus
  * 9 Hz physiological tremor and sensor noise. Units: mm on the master side. */
 static void sim_hand(uint64_t now)
 {
     const double A = 100.0, B = 25.0;
     const double w = 2.0 * M_PI / 8.0;        /* one loop every 8 s */
-    const double ft = 9.0, At = 2.5;          /* tremor: 9 Hz, 2.5 mm */
     double t = (double)(now - g.t0_ns) * 1e-9;
-    double tr = 2.0 * M_PI * ft * t;
+    float tr[3];
+    tremor(t, 2.5, tr);
 
-    g.input.hand[0] = (float)(A * cos(w * t) + At * sin(tr) + 0.4 * sim_noise());
-    g.input.hand[1] = (float)(A * sin(w * t) + At * sin(tr + 1.3) + 0.4 * sim_noise());
-    g.input.hand[2] = (float)(B * sin(2.0 * w * t) + 0.5 * At * sin(tr + 2.1) + 0.4 * sim_noise());
+    g.input.hand[0] = (float)(A * cos(w * t)) + tr[0];
+    g.input.hand[1] = (float)(A * sin(w * t)) + tr[1];
+    g.input.hand[2] = (float)(B * sin(2.0 * w * t)) + tr[2];
     g.input.grip = (float)(0.5 + 0.5 * sin(0.5 * w * t));
     g.input.buttons = 0;
     g.input.seq++;
@@ -106,9 +131,333 @@ static void sim_init(void)
     sb_ik(&g.geom, tip, g.meas.q);
     g.meas.grip = 0.0f;
     g.cmd = g.meas;
-    g.rng = 12345u;
-    g.t0_ns = g.t_last_ns = sb_now_ns();
     sim_hand(g.t0_ns);
+}
+
+/* ---------------- serial backend (ESP32-S3 arm board) ---------------- */
+
+#define HAND_SPEED   200.0f   /* mm/s of "hand" at full stick (x scale = tip speed) */
+#define GRIP_SPEED   1.0f     /* gripper 0..1 per second at full stick */
+#define TX_PERIOD_NS (SBP_STATUS_MS * 1000000ull)
+
+static struct {
+    int      rfd, wfd;
+    pthread_mutex_t mu;      /* guards the fields written by the rx thread */
+    sbp_status_t st;         /* newest S frame */
+    uint64_t rx_ns;          /* when it arrived */
+    int      have;
+    uint32_t rx_frames, rx_bad;
+
+    /* calibration: servo angle (deg) = 90 + sign * (joint deg - q90) */
+    float    q90[SB_NJ];
+    float    sign[SB_NJ];
+    float    grip_open, grip_closed;   /* gripper servo angles, deg */
+    unsigned joy_invert;               /* bit per axis: A x, A y, B x, B y */
+
+    uint64_t tx_ns;
+    uint16_t jseq;
+    uint32_t last_frame_seq;
+    uint32_t btn_prev;
+    uint32_t hold_prev;
+    float    hand[3];                  /* integrated stick motion, mm */
+    float    grip;
+} ser = { .rfd = -1, .wfd = -1, .mu = PTHREAD_MUTEX_INITIALIZER };
+
+static float clampf(float v, float lo, float hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static int16_t q_to_servo(int i, float q)
+{
+    float deg = 90.0f + ser.sign[i] * (RAD2DEG(q) - ser.q90[i]);
+    return (int16_t)lrintf(clampf(deg, 0.0f, 180.0f) * 10.0f);
+}
+
+static float servo_to_q(int i, int16_t s10)
+{
+    float q = DEG2RAD(ser.q90[i] + ser.sign[i] * ((float)s10 / 10.0f - 90.0f));
+    /* Keep it inside the controller's limits even if the board was jogged
+     * further: armctl echoes measured joints back as commands while held. */
+    return clampf(q, g.geom.qmin[i], g.geom.qmax[i]);
+}
+
+static int16_t grip_to_servo(float grip)
+{
+    float deg = ser.grip_open + clampf(grip, 0.0f, 1.0f) * (ser.grip_closed - ser.grip_open);
+    return (int16_t)lrintf(deg * 10.0f);
+}
+
+static float servo_to_grip(int16_t s10)
+{
+    float span = ser.grip_closed - ser.grip_open;
+    if (fabsf(span) < 1.0f) {
+        return 0.0f;
+    }
+    return clampf(((float)s10 / 10.0f - ser.grip_open) / span, 0.0f, 1.0f);
+}
+
+static void ser_send(const char *body)
+{
+    char buf[SBP_LINE_MAX];
+    size_t n = strlen(body);
+    if (n >= sizeof buf) {
+        return;
+    }
+    memcpy(buf, body, n);
+    n = sbp_finish(buf, n, sizeof buf);
+    /* Non-blocking: if the UART buffer is full the line is dropped, and the
+     * board's own 100 ms watchdog takes over. Never stall the control loop. */
+    if (n && write(ser.wfd, buf, n) < 0 && errno != EAGAIN) {
+        perror("devarm: serial write");
+    }
+}
+
+static void *ser_rx_thread(void *arg)
+{
+    (void)arg;
+    char line[SBP_LINE_MAX];
+    size_t len = 0;
+    int overflow = 0;
+    char buf[256];
+
+    for (;;) {
+        ssize_t r = read(ser.rfd, buf, sizeof buf);
+        if (r <= 0) {
+            if (r < 0 && errno != EINTR) {
+                perror("devarm: serial read");
+                usleep(10000);
+            }
+            continue;
+        }
+        for (ssize_t k = 0; k < r; k++) {
+            char c = buf[k];
+            if (c != '\n') {
+                if (len < sizeof line - 1) {
+                    line[len++] = c;
+                } else {
+                    overflow = 1;
+                }
+                continue;
+            }
+            if (len == 0 && !overflow) {
+                continue;                       /* blank line */
+            }
+            int body = overflow ? -1 : sbp_check(line, len);
+            len = 0;
+            overflow = 0;
+            sbp_status_t st;
+            if (body > 0 && line[0] == 'S' && sbp_parse_status(line, (size_t)body, &st) == 0) {
+                uint64_t now = sb_now_ns();
+                pthread_mutex_lock(&ser.mu);
+                ser.st = st;
+                ser.rx_ns = now;
+                ser.have = 1;
+                ser.rx_frames++;
+                pthread_mutex_unlock(&ser.mu);
+            } else if (body > 0 && line[0] == 'I') {
+                line[body] = '\0';
+                printf("devarm: board says %s\n", line);
+                fflush(stdout);
+            } else {
+                pthread_mutex_lock(&ser.mu);
+                ser.rx_bad++;
+                pthread_mutex_unlock(&ser.mu);
+            }
+        }
+    }
+    return NULL;
+}
+
+static int ser_open(const char *dev, int baud)
+{
+    ser.rfd = open(dev, O_RDONLY | O_NOCTTY);
+    ser.wfd = open(dev, O_WRONLY | O_NOCTTY | O_NONBLOCK);
+    if (ser.rfd < 0 || ser.wfd < 0) {
+        fprintf(stderr, "devarm: open %s: %s\n", dev, strerror(errno));
+        return -1;
+    }
+    struct termios t;
+    if (tcgetattr(ser.rfd, &t) != 0) {
+        fprintf(stderr, "devarm: %s is not a serial port\n", dev);
+        return -1;
+    }
+    /* Raw 8N1, no flow control, no echo, no line editing. */
+    t.c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON | IXOFF);
+    t.c_oflag &= ~OPOST;
+    t.c_lflag &= ~(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
+    t.c_cflag &= ~(CSIZE | PARENB | CSTOPB);
+#ifdef IHFLOW
+    t.c_cflag &= ~(IHFLOW | OHFLOW);
+#endif
+    t.c_cflag |= CS8 | CREAD | CLOCAL;
+    t.c_cc[VMIN] = 1;
+    t.c_cc[VTIME] = 0;
+    cfsetispeed(&t, (speed_t)baud);   /* QNX: speed_t is the baud rate */
+    cfsetospeed(&t, (speed_t)baud);
+    if (tcsetattr(ser.rfd, TCSANOW, &t) != 0) {
+        fprintf(stderr, "devarm: tcsetattr %s: %s\n", dev, strerror(errno));
+        return -1;
+    }
+    tcflush(ser.rfd, TCIOFLUSH);
+
+    /* The reader runs just below the controller: above telemetry and the AI
+     * load, so status frames are never left waiting behind best-effort work. */
+    pthread_attr_t a;
+    struct sched_param sp = { .sched_priority = SB_PRIO_DRIVER_IO };
+    pthread_attr_init(&a);
+    pthread_attr_setinheritsched(&a, PTHREAD_EXPLICIT_SCHED);
+    pthread_attr_setschedpolicy(&a, SCHED_FIFO);
+    pthread_attr_setschedparam(&a, &sp);
+    pthread_t tid;
+    if (pthread_create(&tid, &a, ser_rx_thread, NULL) != 0 &&
+        pthread_create(&tid, NULL, ser_rx_thread, NULL) != 0) {
+        perror("devarm: pthread_create");
+        return -1;
+    }
+    pthread_setname_np(tid, "serial-rx");
+    return 0;
+}
+
+static const char *hold_text(uint32_t h)
+{
+    if (h & SB_HOLD_LINK) return "LINK LOST (no status from the arm board)";
+    if (h & SB_HOLD_ESTOP) return "E-STOP";
+    return "clear";
+}
+
+/* Bring g.meas, g.input and g.board_hold up to date from the newest frame. */
+static void ser_update(uint64_t now)
+{
+    pthread_mutex_lock(&ser.mu);
+    sbp_status_t st = ser.st;
+    uint64_t rx_ns = ser.rx_ns;
+    int have = ser.have;
+    pthread_mutex_unlock(&ser.mu);
+
+    double dt = (double)(now - g.t_last_ns) * 1e-9;
+    g.t_last_ns = now;
+    if (dt < 0.0) dt = 0.0;
+    if (dt > 0.05) dt = 0.05;
+
+    uint64_t age = have ? now - rx_ns : UINT64_MAX;
+    g.link_age_us = age > 4000000000000ull ? UINT32_MAX : (uint32_t)(age / 1000);
+
+    uint32_t bh = 0;
+    if (!have || age > (uint64_t)SBP_LINK_MS * 1000000ull) {
+        bh |= SB_HOLD_LINK;
+    } else if (st.flags & (SBP_F_ESTOP | SBP_F_LATCHED)) {
+        bh |= SB_HOLD_ESTOP;
+    }
+    if (bh != ser.hold_prev) {
+        printf("devarm: arm board %s\n", hold_text(bh));
+        fflush(stdout);
+        ser.hold_prev = bh;
+    }
+    g.board_hold = bh;
+    if (!have) {
+        return;
+    }
+
+    for (int i = 0; i < SB_NJ; i++) {
+        g.meas.q[i] = servo_to_q(i, st.servo[i]);
+    }
+    g.meas.grip = servo_to_grip(st.servo[3]);
+
+    /* Joysticks are rate inputs: integrate them into a hand position, which
+     * is what armctl's motion scaling, tremor filter and clutch work on.
+     *   A up/down -> forward/back (x)   A left/right -> left/right (y)
+     *   B up/down -> up/down (z)        B left/right -> close/open grip */
+    float j[4];
+    for (int k = 0; k < 4; k++) {
+        j[k] = (float)st.joy[k] / 1000.0f * ((ser.joy_invert >> k) & 1 ? -1.0f : 1.0f);
+    }
+    if (!(bh & SB_HOLD_LINK)) {
+        ser.hand[0] += j[1] * HAND_SPEED * (float)dt;
+        ser.hand[1] -= j[0] * HAND_SPEED * (float)dt;
+        ser.hand[2] += j[3] * HAND_SPEED * (float)dt;
+        ser.grip = clampf(ser.grip + j[2] * GRIP_SPEED * (float)dt, 0.0f, 1.0f);
+    }
+    float tr[3] = { 0.0f, 0.0f, 0.0f };
+    if (g.tremor_mm > 0.0f) {
+        tremor((double)(now - g.t0_ns) * 1e-9, g.tremor_mm, tr);
+    }
+    for (int i = 0; i < 3; i++) {
+        g.input.hand[i] = ser.hand[i] + tr[i];
+    }
+    g.input.grip = ser.grip;
+    g.input.buttons = (st.btn & SBP_BTN_A) ? SB_BTN_CLUTCH : 0;
+    if (st.seq != ser.last_frame_seq) {
+        ser.last_frame_seq = st.seq;
+        g.input.seq++;
+    }
+
+    /* Resume after an E-stop: only when the switch is released AND the
+     * surgeon presses joystick B. Never automatic. */
+    if ((st.btn & SBP_BTN_B) && !(ser.btn_prev & SBP_BTN_B) &&
+        (st.flags & SBP_F_LATCHED) && !(st.flags & SBP_F_ESTOP)) {
+        ser_send("R");
+        printf("devarm: resume requested by the surgeon\n");
+        fflush(stdout);
+    }
+    ser.btn_prev = st.btn;
+}
+
+/* Called from the controller's exchange: send the board a move or a hold
+ * line every 10 ms. Only the controller keeps the board alive, so if armctl
+ * dies the board's own watchdog freezes the arm 100 ms later. */
+static void ser_transmit(uint64_t now)
+{
+    if (now - ser.tx_ns < TX_PERIOD_NS) {
+        return;
+    }
+    ser.tx_ns = now;
+    if (g.hold | g.board_hold) {
+        ser_send("H");
+        return;
+    }
+    char buf[SBP_LINE_MAX];
+    int16_t s[SBP_NSERVO];
+    for (int i = 0; i < SB_NJ; i++) {
+        s[i] = q_to_servo(i, g.cmd.q[i]);
+    }
+    s[3] = grip_to_servo(g.cmd.grip);
+    size_t n = sbp_make_j(buf, sizeof buf, ++ser.jseq, s);
+    if (n && write(ser.wfd, buf, n) < 0 && errno != EAGAIN) {
+        perror("devarm: serial write");
+    }
+}
+
+static void ser_init(void)
+{
+    /* Build pose: every servo at 90 deg = base straight ahead, First_Arm up,
+     * Second_Arm level. Signs and trims are set on the command line once the
+     * real arm has been checked (-i, -o, -g). */
+    ser.q90[0] = 0.0f;
+    ser.q90[1] = 90.0f;
+    ser.q90[2] = -90.0f;
+    for (int i = 0; i < SB_NJ; i++) {
+        ser.sign[i] = 1.0f;
+    }
+    ser.grip_open = 70.0f;
+    ser.grip_closed = 110.0f;
+    for (int i = 0; i < SB_NJ; i++) {
+        g.meas.q[i] = DEG2RAD(ser.q90[i]);
+    }
+    g.cmd = g.meas;
+    g.board_hold = SB_HOLD_LINK;   /* until the first status frame */
+    ser.hold_prev = SB_HOLD_LINK;
+}
+
+/* ---------------- backend dispatch ---------------- */
+
+static void advance(uint64_t now)
+{
+    if (g.backend == SB_BACKEND_SERIAL) {
+        ser_update(now);
+    } else {
+        sim_advance(now);
+    }
 }
 
 /* ---------------- devctl handling ---------------- */
@@ -129,9 +478,9 @@ static void fill_state(sb_arm_state_t *st)
     memset(st, 0, sizeof(*st));
     st->meas = g.meas;
     st->input = g.input;
-    st->hold = g.hold;
-    st->backend = SB_BACKEND_SIM;
-    st->link_age_us = 0;
+    st->hold = g.hold | g.board_hold;
+    st->backend = g.backend;
+    st->link_age_us = g.link_age_us;
 }
 
 static void apply_hold(uint32_t mask)
@@ -172,16 +521,21 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *ocb)
         if (!cmd_is_valid(&c.cmd)) {
             return EINVAL;
         }
-        if (g.hold == 0) {
+        advance(now);
+        if ((g.hold | g.board_hold) == 0) {
             g.cmd = c.cmd;
+        } else {
+            g.cmd = g.meas;
         }
-        sim_advance(now);
+        if (g.backend == SB_BACKEND_SERIAL) {
+            ser_transmit(now);
+        }
         fill_state(&st);
         out_len = sizeof(st);
         break;
     }
     case DCMD_SB_GETSTATE:
-        sim_advance(now);
+        advance(now);
         fill_state(&st);
         out_len = sizeof(st);
         break;
@@ -192,7 +546,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *ocb)
         }
         uint32_t mask;
         memcpy(&mask, in, sizeof(mask));
-        sim_advance(now);
+        advance(now);
         if (dcmd == DCMD_SB_HOLD) {
             apply_hold(mask);
         } else {
@@ -214,21 +568,86 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *ocb)
 
 /* ---------------- main ---------------- */
 
+static void usage(const char *me)
+{
+    fprintf(stderr,
+        "usage: %s [-n] [-s /dev/serN [-b baud] [-i mask] [-o b,s,e] [-g open,closed]\n"
+        "          [-J mask] [-T mm]]\n"
+        "  -n          start without the safety hold (testing only)\n"
+        "  -s dev      serial backend: ESP32-S3 arm board on this port (default: sim)\n"
+        "  -b baud     serial speed (default %d)\n"
+        "  -i mask     reverse joint direction: 1 base, 2 shoulder, 4 elbow\n"
+        "  -o b,s,e    joint angle (deg) when that servo is at 90 (default 0,90,-90)\n"
+        "  -g o,c      gripper servo angle open,closed in deg (default 70,110)\n"
+        "  -J mask     reverse joystick axis: 1 A x, 2 A y, 4 B x, 8 B y\n"
+        "  -T mm       add 9 Hz synthetic tremor to the hand (demo of the filter)\n",
+        me, SBP_BAUD);
+}
+
 int main(int argc, char **argv)
 {
     int no_boot_hold = 0;
+    const char *dev = NULL;
+    int baud = SBP_BAUD;
+    unsigned inv = 0;
+    float q90[3] = { 0.0f, 90.0f, -90.0f }, go = 70.0f, gc = 110.0f;
+    int have_q90 = 0, have_grip = 0;
     int opt;
-    while ((opt = getopt(argc, argv, "n")) != -1) {
+
+    memset(&g, 0, sizeof(g));
+    g.rng = 12345u;
+    while ((opt = getopt(argc, argv, "ns:b:i:o:g:J:T:")) != -1) {
         switch (opt) {
         case 'n': no_boot_hold = 1; break;
+        case 's': dev = optarg; break;
+        case 'b': baud = atoi(optarg); break;
+        case 'i': inv = (unsigned)strtoul(optarg, NULL, 0); break;
+        case 'o':
+            if (sscanf(optarg, "%f,%f,%f", &q90[0], &q90[1], &q90[2]) != 3) {
+                usage(argv[0]);
+                return 1;
+            }
+            have_q90 = 1;
+            break;
+        case 'g':
+            if (sscanf(optarg, "%f,%f", &go, &gc) != 2) {
+                usage(argv[0]);
+                return 1;
+            }
+            have_grip = 1;
+            break;
+        case 'J': ser.joy_invert = (unsigned)strtoul(optarg, NULL, 0); break;
+        case 'T': g.tremor_mm = strtof(optarg, NULL); break;
         default:
-            fprintf(stderr, "usage: %s [-n]\n  -n  start without the safety hold\n", argv[0]);
+            usage(argv[0]);
             return 1;
         }
     }
 
     sb_geom_default(&g.geom);
-    sim_init();
+    g.t0_ns = g.t_last_ns = sb_now_ns();
+    if (dev) {
+        g.backend = SB_BACKEND_SERIAL;
+        ser_init();
+        if (have_q90) {
+            memcpy(ser.q90, q90, sizeof(q90));
+        }
+        for (int i = 0; i < SB_NJ; i++) {
+            if (inv & (1u << i)) {
+                ser.sign[i] = -1.0f;
+            }
+        }
+        if (have_grip) {
+            ser.grip_open = go;
+            ser.grip_closed = gc;
+        }
+        if (ser_open(dev, baud) != 0) {
+            return 1;
+        }
+    } else {
+        g.backend = SB_BACKEND_SIM;
+        sim_init();
+    }
     g.hold = no_boot_hold ? 0 : SB_HOLD_SAFETY;
 
     dispatch_t *dpp = dispatch_create_channel(-1, DISPATCH_FLAG_NOLOCK);
@@ -261,8 +680,16 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    printf("devarm: %s ready (backend=sim, boot hold=%s)\n",
-           SB_ARM_PATH, no_boot_hold ? "off" : "safety");
+    if (dev) {
+        printf("devarm: %s ready (backend=serial on %s at %d baud, boot hold=%s)\n",
+               SB_ARM_PATH, dev, baud, no_boot_hold ? "off" : "safety");
+        printf("devarm: servo 90 deg = joint %.0f, %.0f, %.0f deg; signs %+.0f %+.0f %+.0f; "
+               "grip %.0f..%.0f deg\n", ser.q90[0], ser.q90[1], ser.q90[2],
+               ser.sign[0], ser.sign[1], ser.sign[2], ser.grip_open, ser.grip_closed);
+    } else {
+        printf("devarm: %s ready (backend=sim, boot hold=%s)\n",
+               SB_ARM_PATH, no_boot_hold ? "off" : "safety");
+    }
     fflush(stdout);
 
     for (;;) {

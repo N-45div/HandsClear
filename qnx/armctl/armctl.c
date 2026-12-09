@@ -292,7 +292,16 @@ int main(int argc, char **argv)
             memcpy(tip_cmd, p, sizeof(tip_cmd));
 
             float qdes[SB_NJ];
-            sb_ik(&geom, p, qdes);
+            if (sb_ik(&geom, p, qdes)) {
+                /* Out of reach: slide the hand anchor so the target stays at
+                 * the workspace edge. Otherwise joystick motion past the edge
+                 * piles up and the arm ignores the stick on the way back. */
+                float reach[3];
+                sb_fk(&geom, qdes, reach);
+                for (int i = 0; i < 3; i++) {
+                    hand_ref[i] += (p[i] - reach[i]) / scale;
+                }
+            }
             for (int i = 0; i < SB_NJ; i++) {
                 float d = qdes[i] - qcmd.q[i];
                 if (d > vstep) d = vstep;

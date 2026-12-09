@@ -114,3 +114,45 @@ python3 host/tools/armlink.py monitor /dev/pts/6
    `sb_geom_default()` in [qnx/common/kin.c](../qnx/common/kin.c).
 5. `python host/tools/armlink.py wave COM5 --servo 2` tests follow mode:
    one servo sways ±10° around 90°.
+
+## The QNX side: devarm's serial backend
+
+`devarm -s /dev/ser2` drives the board instead of the simulator:
+
+- **Status lines:** a reader thread at priority 55, just below the 1 kHz controller, parses the board's status lines.
+- **Measured joints:** the servo angles converted back to joint angles. The servos have no position feedback, so this is the angle each one is being driven to.
+- **Surgeon's hand:** the joysticks are rate inputs, integrated into a hand position (A up/down = forward/back, A left/right = left/right, B up/down = up/down, B left/right = gripper). armctl's motion scaling, tremor filter, no-go zone and clutch then work on that, exactly as with the simulator. Joystick A's button is the clutch.
+- **Board state → QNX holds:**
+  - E-stop pressed or latched → `SB_HOLD_ESTOP`
+  - no status line for 100 ms → `SB_HOLD_LINK`
+  - after an E-stop, the surgeon releases the switch and presses joystick B; devarm then sends `R`
+- **Who keeps the board alive:** only the controller's exchange sends J/H lines, every 10 ms. If armctl dies, the board freezes itself 100 ms later, even before the safety monitor acts.
+
+Options for the real arm, once its directions are checked:
+
+| Option | Meaning |
+|---|---|
+| `-i mask` | reverse a joint (1 base, 2 shoulder, 4 elbow) |
+| `-o b,s,e` | joint angle in degrees when that servo is at 90 (default `0,90,-90`) |
+| `-g open,closed` | gripper servo angles |
+| `-J mask` | reverse a joystick axis |
+| `-T mm` | add a 9 Hz synthetic tremor, to show the filter working |
+
+### Connecting the board to the QNX VM
+
+The board goes on the VM's second serial port, which QNX already serves as
+`/dev/ser2`:
+
+```sh
+ARM_SERIAL=/dev/ttyACM0 host/scripts/vm-start.sh    # ESP32 passed into WSL with usbipd
+ssh root@172.31.1.246 'DEVARM_ARGS="-s /dev/ser2" /data/surgbot/surgbot-start.sh'
+```
+
+With no hardware, use the simulated board instead. `fw_sim --pty` prints a
+`/dev/pts/N` path; pass that as `ARM_SERIAL`, then run
+`python3 host/tests/serial_e2e.py`. It checks the whole chain:
+
+- the sticks move the arm through QNX
+- the clutch works
+- the E-stop latches and resume needs the surgeon
+- a silent board triggers the link hold

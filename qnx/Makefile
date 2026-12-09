@@ -26,8 +26,8 @@ all: $(BINS)
 $(OUT):
 	mkdir -p $@
 
-$(OUT)/devarm: devarm/devarm.c $(COMMON) $(KIN) $(HDRS) | $(OUT)
-	$(QCC) $(CFLAGS) -o $@ devarm/devarm.c $(COMMON) $(KIN) $(LDLIBS)
+$(OUT)/devarm: devarm/devarm.c $(COMMON) $(KIN) $(HDRS) $(PROTO) | $(OUT)
+	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ devarm/devarm.c $(COMMON) $(KIN) $(LDLIBS)
 
 $(OUT)/armctl: armctl/armctl.c $(COMMON) $(KIN) $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ armctl/armctl.c $(COMMON) $(KIN) $(LDLIBS)
