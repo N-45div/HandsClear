@@ -23,6 +23,13 @@
  *     connection closes, the hold comes back
  * So no single process can die and leave the arm moving.
  *
+ * Access: anyone may read the state, but moving or releasing the arm needs
+ * the device opened for writing (owner and group only, mode 0664). The path
+ * is attached with secpol_resmgr_attach(), so on a system with a security
+ * policy the integrator sets owner, mode and ACLs there, with no change here.
+ * With -U uid:gid devarm gives up root once it has its serial port and its
+ * place in the pathname space, like the system's own drivers.
+ *
  * Backends:
  *   sim     (default) models servo dynamics and generates a surgeon's hand
  *           motion with physiological tremor.
@@ -49,6 +56,8 @@
 #include <sys/iofunc.h>
 #include <sys/dispatch.h>
 #include <sys/stat.h>
+#include <secpol/ids.h>
+#include <secpol/secpol.h>
 
 #include "surgbot.h"
 #include "kin.h"
@@ -753,9 +762,10 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, iofunc_ocb_t *ocb)
 static void usage(const char *me)
 {
     fprintf(stderr,
-        "usage: %s [-n] [-s /dev/serN [-b baud] [-i mask] [-o b,s,e] [-g open,closed]\n"
-        "          [-J mask] [-T mm]]\n"
+        "usage: %s [-n] [-U uid:gid] [-s /dev/serN [-b baud] [-i mask] [-o b,s,e]\n"
+        "          [-g open,closed] [-J mask] [-T mm]]\n"
         "  -n          start without the safety hold (testing only)\n"
+        "  -U uid:gid  run as this user once started (default: stay as started)\n"
         "  -s dev      serial backend: ESP32-S3 arm board on this port (default: sim)\n"
         "  -b baud     serial speed (default %d)\n"
         "  -i mask     reverse joint direction: 1 base, 2 shoulder, 4 elbow\n"
@@ -770,6 +780,7 @@ int main(int argc, char **argv)
 {
     int no_boot_hold = 0;
     const char *dev = NULL;
+    const char *run_as = NULL;
     int baud = SBP_BAUD;
     unsigned inv = 0;
     float q90[3] = { 0.0f, 90.0f, -90.0f }, go = 70.0f, gc = 110.0f;
@@ -780,9 +791,10 @@ int main(int argc, char **argv)
     g.rng = 12345u;
     sb_log_init("devarm");
     sb_thread_name("resmgr");
-    while ((opt = getopt(argc, argv, "ns:b:i:o:g:J:T:")) != -1) {
+    while ((opt = getopt(argc, argv, "ns:b:i:o:g:J:T:U:")) != -1) {
         switch (opt) {
         case 'n': no_boot_hold = 1; break;
+        case 'U': run_as = optarg; break;
         case 's': dev = optarg; break;
         case 'b': baud = atoi(optarg); break;
         case 'i': inv = (unsigned)strtoul(optarg, NULL, 0); break;
@@ -854,11 +866,31 @@ int main(int argc, char **argv)
     io_funcs.read = io_read;
     io_funcs.read64 = io_read;
     io_funcs.close_ocb = io_close_ocb;
-    iofunc_attr_init(&attr, S_IFCHR | 0666, NULL, NULL);
+    /* Everyone may read the state; only owner and group may open for writing,
+     * which is what moving or releasing the arm requires. */
+    iofunc_attr_init(&attr, S_IFCHR | 0664, NULL, NULL);
 
-    if (resmgr_attach(dpp, &rattr, SB_ARM_PATH, _FTYPE_ANY, 0,
-                      &connect_funcs, &io_funcs, &attr) == -1) {
+    /* secpol_resmgr_attach() is resmgr_attach() plus this: if the system has
+     * a security policy, owner, mode and ACLs of the path come from it. With
+     * no policy it is the same call. */
+    int id = secpol_resmgr_attach(NULL, dpp, &rattr, SB_ARM_PATH, _FTYPE_ANY, 0,
+                                  &connect_funcs, &io_funcs, &attr, NULL);
+    if (id == -1) {
+        sb_log(SLOG2_WARNING, "secpol_resmgr_attach %s: %s; trying resmgr_attach",
+               SB_ARM_PATH, strerror(errno));
+        id = resmgr_attach(dpp, &rattr, SB_ARM_PATH, _FTYPE_ANY, 0,
+                           &connect_funcs, &io_funcs, &attr);
+    }
+    if (id == -1) {
         perror("resmgr_attach " SB_ARM_PATH);
+        return 1;
+    }
+
+    /* Root was needed for the serial port and the pathname space. Both are
+     * ours now, and clients are served at their priority by the kernel, not
+     * by anything this process is allowed to do: give root up. */
+    if (run_as != NULL && set_ids_from_arg(run_as) != EOK) {
+        fprintf(stderr, "devarm: -U %s: %s\n", run_as, strerror(errno));
         return 1;
     }
 
@@ -868,6 +900,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    sb_log(SLOG2_INFO, "running as uid %d gid %d", (int)geteuid(), (int)getegid());
     if (dev) {
         sb_log(SLOG2_INFO, "%s ready (backend=serial on %s at %d baud, boot hold=%s)",
                SB_ARM_PATH, dev, baud, no_boot_hold ? "off" : "safety");

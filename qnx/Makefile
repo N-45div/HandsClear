@@ -31,7 +31,7 @@ $(OUT):
 	mkdir -p $@
 
 $(OUT)/devarm: devarm/devarm.c $(COMMON) $(KIN) $(LEASE) $(HDRS) $(PROTO) | $(OUT)
-	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ devarm/devarm.c $(COMMON) $(KIN) $(LEASE) $(LDLIBS) $(COMMON_LIBS)
+	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ devarm/devarm.c $(COMMON) $(KIN) $(LEASE) $(LDLIBS) $(COMMON_LIBS) -lsecpol
 
 $(OUT)/armctl: armctl/armctl.c $(COMMON) $(KIN) $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ armctl/armctl.c $(COMMON) $(KIN) $(LDLIBS) $(COMMON_LIBS)
