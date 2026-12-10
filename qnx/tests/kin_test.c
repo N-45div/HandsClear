@@ -1,5 +1,6 @@
 /*
- * kin_test.c - self-test for the arm kinematics (run on the QNX target).
+ * kin_test.c - self-test for the arm kinematics. Runs on the QNX target and,
+ * with "make check", on the build machine.
  *
  *   1. build pose (servos at 90 deg) lands where the geometry says
  *   2. IK -> FK round trip over the reachable workspace is exact

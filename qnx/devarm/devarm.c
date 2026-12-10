@@ -14,6 +14,15 @@
  * the priority of the client that sent it: the 1 kHz controller is served at
  * its real-time priority, the dashboard telemetry at its low priority.
  *
+ * The kernel also tells a resource manager when a client's connection closes,
+ * including when the client died without closing anything. devarm ties two
+ * rights to the connection of the process that holds them (common/lease.h):
+ *   - one controller at a time may send joint commands; when its connection
+ *     closes the command is frozen where the arm is
+ *   - releasing SB_HOLD_SAFETY is a lease; when the safety monitor's
+ *     connection closes, the hold comes back
+ * So no single process can die and leave the arm moving.
+ *
  * Backends:
  *   sim     (default) models servo dynamics and generates a surgeon's hand
  *           motion with physiological tremor.
@@ -24,7 +33,8 @@
  *
  * The arm starts in SB_HOLD_SAFETY: it does not move until the safety
  * monitor has seen a healthy controller and releases the hold (-n disables
- * that, for testing devarm on its own).
+ * that, for testing devarm on its own; with -n and no safety monitor there
+ * is no release, so no lease either).
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -42,6 +52,7 @@
 
 #include "surgbot.h"
 #include "kin.h"
+#include "lease.h"
 #include "sbproto.h"
 
 #define DEG2RAD(x) ((float)((x) * M_PI / 180.0))
@@ -60,6 +71,8 @@ static struct {
     uint64_t    t_last_ns;
     uint32_t    rng;
     float       tremor_mm;   /* synthetic tremor added to the hand (-T) */
+    sb_lease_t  lease;       /* which client connection holds which right */
+    pid_t       refused_pid; /* last would-be second controller (logged once) */
     const char *dev;         /* serial backend: port name */
     char        status[768]; /* text served by read() */
     size_t      status_len;
@@ -486,15 +499,64 @@ static void fill_state(sb_arm_state_t *st)
     st->link_age_us = g.link_age_us;
 }
 
-static void apply_hold(uint32_t mask)
+/* Returns 0 if the mask has bits that are not hold reasons (nothing done). */
+static int apply_hold(uint32_t mask)
 {
     if (mask & ~(SB_HOLD_ESTOP | SB_HOLD_SAFETY | SB_HOLD_LINK)) {
-        return;
+        return 0;
     }
     if ((g.hold | mask) != g.hold) {
         g.hold |= mask;
         g.cmd = g.meas;     /* freeze where the arm is right now */
     }
+    return 1;
+}
+
+static const char *soft_hold_text(uint32_t h)
+{
+    switch (h & (SB_HOLD_ESTOP | SB_HOLD_SAFETY)) {
+    case SB_HOLD_ESTOP | SB_HOLD_SAFETY: return "ESTOP+SAFETY";
+    case SB_HOLD_ESTOP:                  return "ESTOP";
+    case SB_HOLD_SAFETY:                 return "SAFETY";
+    default:                             return "none";
+    }
+}
+
+/* Called after the hold is already in force: acting comes before logging.
+ * sb_log_rt(): the controller may be waiting for this thread. */
+static void log_hold_change(uint32_t before, pid_t pid)
+{
+    if (g.hold != before) {
+        sb_log_rt(SLOG2_INFO, "hold %s -> %s (pid %d)", soft_hold_text(before),
+               soft_hold_text(g.hold), (int)pid);
+    }
+}
+
+/* The kernel reports the last close of a client's connection, also when the
+ * client died. Take back what that connection was holding. */
+static int io_close_ocb(resmgr_context_t *ctp, void *reserved, iofunc_ocb_t *ocb)
+{
+    pid_t ctl_pid = g.lease.ctl_pid, safety_pid = g.lease.safety_pid;
+    unsigned lost = sb_lease_close(&g.lease, ocb);
+    if (lost != 0) {
+        advance(sb_now_ns());
+        if (lost & SB_LEASE_SAFETY_LOST) {
+            apply_hold(SB_HOLD_SAFETY);
+        }
+        if (lost & SB_LEASE_CTL_LOST) {
+            g.cmd = g.meas;
+        }
+        /* The arm is safe; now say why. */
+        if (lost & SB_LEASE_SAFETY_LOST) {
+            sb_log_rt(SLOG2_WARNING, "safety monitor (pid %d) closed its connection: "
+                   "SAFETY hold is back", (int)safety_pid);
+        }
+        if (lost & SB_LEASE_CTL_LOST) {
+            sb_log_rt(SLOG2_WARNING, "controller (pid %d) closed its connection: "
+                   "command frozen", (int)ctl_pid);
+        }
+    }
+    return iofunc_close_ocb_default(ctp, reserved, ocb);
 }
 
 static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
@@ -518,6 +580,22 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
     case DCMD_SB_XCHG: {
         if (in_len < sizeof(sb_arm_cmd_t) || got < sizeof(sb_arm_cmd_t)) {
             return EINVAL;
+        }
+        if (!(ocb->ioflag & _IO_FLAG_WR)) {
+            return EBADF;       /* opened read-only: may look, not move */
+        }
+        const void *ctl_before = g.lease.ctl;
+        if (sb_lease_xchg(&g.lease, ocb, ctp->info.pid) != 0) {
+            if (g.refused_pid != ctp->info.pid) {
+                g.refused_pid = ctp->info.pid;
+                sb_log_rt(SLOG2_WARNING, "refused joint commands from pid %d: pid %d is the controller",
+                       (int)ctp->info.pid, g.lease.ctl_pid);
+            }
+            return EBUSY;
+        }
+        if (ctl_before != ocb) {
+            g.refused_pid = 0;
+            sb_log_rt(SLOG2_INFO, "controller connected (pid %d)", (int)ctp->info.pid);
         }
         sb_arm_cmd_t c;
         memcpy(&c, in, sizeof(c));
@@ -547,14 +625,24 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
         if (in_len < sizeof(uint32_t) || got < sizeof(uint32_t)) {
             return EINVAL;
         }
+        if (!(ocb->ioflag & _IO_FLAG_WR)) {
+            return EBADF;
+        }
         uint32_t mask;
         memcpy(&mask, in, sizeof(mask));
+        uint32_t before = g.hold;
         advance(now);
         if (dcmd == DCMD_SB_HOLD) {
-            apply_hold(mask);
+            if (apply_hold(mask)) {
+                sb_lease_hold(&g.lease, (mask & SB_HOLD_SAFETY) != 0);
+            }
         } else {
             g.hold &= ~mask;
+            /* Whoever lifts the safety hold answers for it with its
+             * connection: see io_close_ocb(). */
+            sb_lease_release(&g.lease, ocb, ctp->info.pid, (mask & SB_HOLD_SAFETY) != 0);
         }
+        log_hold_change(before, ctp->info.pid);
         break;
     }
     default:
@@ -596,6 +684,16 @@ static void status_format(void)
         PUT("backend      simulated arm\n");
     }
     PUT("hold         %s\n", hold);
+    if (g.lease.ctl != NULL) {
+        PUT("controller   pid %d\n", g.lease.ctl_pid);
+    } else {
+        PUT("controller   none\n");
+    }
+    if (g.lease.safety != NULL) {
+        PUT("safety lease pid %d (the hold returns if it goes away)\n", g.lease.safety_pid);
+    } else {
+        PUT("safety lease none\n");
+    }
     PUT("joints deg   base %.1f  shoulder %.1f  elbow %.1f  grip %.2f\n",
         RAD2DEG(g.meas.q[0]), RAD2DEG(g.meas.q[1]), RAD2DEG(g.meas.q[2]), g.meas.grip);
     PUT("command deg  base %.1f  shoulder %.1f  elbow %.1f  grip %.2f\n",
@@ -755,6 +853,7 @@ int main(int argc, char **argv)
     io_funcs.devctl = io_devctl;
     io_funcs.read = io_read;
     io_funcs.read64 = io_read;
+    io_funcs.close_ocb = io_close_ocb;
     iofunc_attr_init(&attr, S_IFCHR | 0666, NULL, NULL);
 
     if (resmgr_attach(dpp, &rattr, SB_ARM_PATH, _FTYPE_ANY, 0,

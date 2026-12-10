@@ -14,6 +14,10 @@
  *   - releases the arm only after SB_HEALTHY_BEATS consecutive on-time beats
  *     with the miss rate back under the limit
  *
+ * Who watches the watchdog: the release is a lease held by this process's
+ * connection to /dev/surgarm. If this process dies, the kernel closes the
+ * connection and devarm puts the safety hold back.
+ *
  * Usage: safetymon [-w window_us] [-m max_missed] [-R] -- /path/to/armctl [args...]
  *   -w  watchdog window, default 3000 us (3 missed cycles)
  *   -m  missed periods allowed in the last SB_MISS_WIN (128), default 12 (~10%)
@@ -105,7 +109,10 @@ static void publish(void)
 static int arm_ctl(int dcmd, uint32_t mask)
 {
     if (arm_fd == -1) {
-        arm_fd = open(SB_ARM_PATH, O_RDWR);
+        /* Close-on-exec: this connection carries the safety lease (devarm
+         * puts the hold back when it closes), so the controller we spawn
+         * must not inherit a copy that would outlive us. */
+        arm_fd = open(SB_ARM_PATH, O_RDWR | O_CLOEXEC);
         if (arm_fd == -1) {
             return -1;
         }
