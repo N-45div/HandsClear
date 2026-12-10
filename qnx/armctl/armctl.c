@@ -333,6 +333,14 @@ int main(int argc, char **argv)
         } else if (safety_coid != -1) {
             if (MsgSendPulse(safety_coid, SB_PRIO_SAFETY, SB_PULSE_HEARTBEAT,
                              (int)(uint32_t)n)   /* timer period index */ == -1) {
+                if (errno == EBADF) {
+                    /* The monitor's channel is gone: it died. devarm has
+                     * already put the safety hold back (its lease). A
+                     * controller does not carry on unsupervised; leaving also
+                     * frees the arm for the controller a new monitor starts. */
+                    sb_log(SLOG2_ERROR, "safety monitor is gone: exiting");
+                    return 3;
+                }
                 ConnectDetach(safety_coid);
                 safety_coid = -1;
                 heartbeat_fail++;

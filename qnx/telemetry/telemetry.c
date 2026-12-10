@@ -93,7 +93,9 @@ static void handle_cmd(char *line)
     }
     /* Known commands go into the system log before they take effect, so a
      * "crash" is followed there by the safety monitor's FAULT line. Anything
-     * else that arrives on the port is dropped without a trace. */
+     * else that arrives on the port is dropped without a trace. sb_log_rt():
+     * no file write in front of an E-stop, and the log is a ring in memory,
+     * so a flood of commands cannot fill a disk. */
     static const char *const known[] = {
         "ai", "unsafe", "filter", "scale", "estop", "resume", "crash", "hang", "reset"
     };
@@ -107,9 +109,9 @@ static void handle_cmd(char *line)
         return;
     }
     if (n == 2) {
-        sb_log(SLOG2_INFO, "dashboard command: %s %ld", word, arg);
+        sb_log_rt(SLOG2_INFO, "dashboard command: %s %ld", word, arg);
     } else {
-        sb_log(SLOG2_INFO, "dashboard command: %s", word);
+        sb_log_rt(SLOG2_INFO, "dashboard command: %s", word);
     }
     if (!strcmp(word, "ai") && n == 2) {
         shm->cmd_ai_threads = (int32_t)(arg < 0 ? 0 : (arg > 8 ? 8 : arg));

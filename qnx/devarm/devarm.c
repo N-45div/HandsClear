@@ -21,7 +21,7 @@
  *     closes the command is frozen where the arm is
  *   - releasing SB_HOLD_SAFETY is a lease; when the safety monitor's
  *     connection closes, the hold comes back
- * So no single process can die and leave the arm moving.
+ * So the arm does not stay free when the process answering for it is gone.
  *
  * Access: anyone may read the state, but moving or releasing the arm needs
  * the device opened for writing (owner and group only, mode 0664). The path
@@ -85,6 +85,7 @@ static struct {
     const char *dev;         /* serial backend: port name */
     char        status[768]; /* text served by read() */
     size_t      status_len;
+    const void *status_ocb;  /* the open handle that text was made for */
 } g;
 
 static double noise(void)
@@ -547,6 +548,9 @@ static int io_close_ocb(resmgr_context_t *ctp, void *reserved, iofunc_ocb_t *ocb
 {
     pid_t ctl_pid = g.lease.ctl_pid, safety_pid = g.lease.safety_pid;
     unsigned lost = sb_lease_close(&g.lease, ocb);
+    if (g.status_ocb == ocb) {
+        g.status_ocb = NULL;
+    }
     if (lost != 0) {
         advance(sb_now_ns());
         if (lost & SB_LEASE_SAFETY_LOST) {
@@ -735,13 +739,16 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, iofunc_ocb_t *ocb)
         return ENOSYS;
     }
     /* A fresh snapshot at the start of each pass over the "file"; the rest
-     * of that pass is served from it, and then read() returns 0 (EOF). */
+     * of that pass is served from it, and then read() returns 0 (EOF). There
+     * is one snapshot: a reader that finds it replaced by another reader's
+     * gets EOF and not a piece of the other one's text. */
     if (ocb->offset == 0) {
         advance(sb_now_ns());
         status_format();
+        g.status_ocb = ocb;
     }
     size_t off = (size_t)ocb->offset;
-    size_t nleft = off < g.status_len ? g.status_len - off : 0;
+    size_t nleft = (g.status_ocb == ocb && off < g.status_len) ? g.status_len - off : 0;
     size_t nbytes = _IO_READ_GET_NBYTES(msg);
     if (nbytes > nleft) {
         nbytes = nleft;

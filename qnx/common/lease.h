@@ -10,8 +10,10 @@
  *               handle at a time; a second process is refused. When the handle
  *               closes, the command is frozen at the measured position.
  *   safety      the handle that released SB_HOLD_SAFETY. The release is a
- *               lease: when that handle closes, the hold comes back. An arm
- *               can therefore never keep moving after its safety monitor died.
+ *               lease: when that handle closes, the hold comes back, so the
+ *               arm does not stay free once its safety monitor is gone.
+ *               (QNX cleans up a killed process at the priority of whoever
+ *               sent the signal, so that is how urgently the close arrives.)
  *
  * Plain C with no QNX calls, so tests/lease_test.c runs anywhere.
  */

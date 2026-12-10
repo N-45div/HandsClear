@@ -11,7 +11,7 @@ cat /dev/surgarm 2>/dev/null || echo "(devarm is not running)"
 echo
 echo "== pidin   pid tid process thread priority state blocked-on"
 for p in $PROCS; do
-    pidin -p $p -F "%a %b %12n %14h %p %J %B" 2>/dev/null | grep -v "pid tid"
+    pidin -p $p -F "%a %b %12N %14h %p %J %B" 2>/dev/null | grep -v "pid tid"
 done
 
 echo
