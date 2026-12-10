@@ -6,6 +6,9 @@
  *   DCMD_SB_GETSTATE  read-only state
  *   DCMD_SB_HOLD      add a hold reason (arm freezes in place)
  *   DCMD_SB_RELEASE   remove a hold reason
+ * and read() returns the state as text, so on the target
+ *   cat /dev/surgarm
+ * shows what the arm is doing with no special tool.
  *
  * Because this is QNX message passing, the thread serving a request runs at
  * the priority of the client that sent it: the 1 kHz controller is served at
@@ -33,8 +36,8 @@
 #include <string.h>
 #include <termios.h>
 #include <unistd.h>
-#include <sys/dispatch.h>
 #include <sys/iofunc.h>
+#include <sys/dispatch.h>
 #include <sys/stat.h>
 
 #include "surgbot.h"
@@ -57,6 +60,9 @@ static struct {
     uint64_t    t_last_ns;
     uint32_t    rng;
     float       tremor_mm;   /* synthetic tremor added to the hand (-T) */
+    const char *dev;         /* serial backend: port name */
+    char        status[768]; /* text served by read() */
+    size_t      status_len;
 } g;
 
 static double noise(void)
@@ -491,7 +497,7 @@ static void apply_hold(uint32_t mask)
     }
 }
 
-static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *ocb)
+static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
 {
     int status = iofunc_devctl_default(ctp, msg, ocb);
     if (status != _RESMGR_DEFAULT) {
@@ -563,6 +569,87 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *ocb)
     return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + out_len);
 }
 
+/* ---------------- read(): the state as text ---------------- */
+
+static void status_format(void)
+{
+    char hold[40] = "none (arm may move)";
+    uint32_t h = g.hold | g.board_hold;
+    if (h != 0) {
+        snprintf(hold, sizeof(hold), "%s%s%s", (h & SB_HOLD_ESTOP) ? "ESTOP " : "",
+                 (h & SB_HOLD_SAFETY) ? "SAFETY " : "", (h & SB_HOLD_LINK) ? "LINK " : "");
+    }
+    float tip[3];
+    sb_fk(&g.geom, g.meas.q, tip);
+
+    char *s = g.status;
+    size_t cap = sizeof(g.status), n = 0;
+#define PUT(...) do { \
+        int k_ = snprintf(s + n, cap - n, __VA_ARGS__); \
+        if (k_ > 0) { n = (n + (size_t)k_ < cap) ? n + (size_t)k_ : cap - 1; } \
+    } while (0)
+
+    PUT("SurgBot arm driver %s\n", SB_ARM_PATH);
+    if (g.backend == SB_BACKEND_SERIAL) {
+        PUT("backend      serial, arm board on %s\n", g.dev);
+    } else {
+        PUT("backend      simulated arm\n");
+    }
+    PUT("hold         %s\n", hold);
+    PUT("joints deg   base %.1f  shoulder %.1f  elbow %.1f  grip %.2f\n",
+        RAD2DEG(g.meas.q[0]), RAD2DEG(g.meas.q[1]), RAD2DEG(g.meas.q[2]), g.meas.grip);
+    PUT("command deg  base %.1f  shoulder %.1f  elbow %.1f  grip %.2f\n",
+        RAD2DEG(g.cmd.q[0]), RAD2DEG(g.cmd.q[1]), RAD2DEG(g.cmd.q[2]), g.cmd.grip);
+    PUT("tip mm       x %.1f  y %.1f  z %.1f\n", tip[0], tip[1], tip[2]);
+    PUT("hand mm      x %.1f  y %.1f  z %.1f  buttons 0x%x\n",
+        g.input.hand[0], g.input.hand[1], g.input.hand[2], g.input.buttons);
+    if (g.backend == SB_BACKEND_SERIAL) {
+        pthread_mutex_lock(&ser.mu);
+        uint32_t frames = ser.rx_frames, bad = ser.rx_bad;
+        pthread_mutex_unlock(&ser.mu);
+        if (g.link_age_us == UINT32_MAX) {
+            PUT("board link   no status frame yet\n");
+        } else {
+            PUT("board link   last status %u ms ago, %u frames, %u rejected\n",
+                g.link_age_us / 1000u, frames, bad);
+        }
+    }
+#undef PUT
+    g.status_len = n;
+}
+
+static int io_read(resmgr_context_t *ctp, io_read_t *msg, iofunc_ocb_t *ocb)
+{
+    int status = iofunc_read_verify(ctp, msg, ocb, NULL);
+    if (status != EOK) {
+        return status;
+    }
+    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE) {
+        return ENOSYS;
+    }
+    /* A fresh snapshot at the start of each pass over the "file"; the rest
+     * of that pass is served from it, and then read() returns 0 (EOF). */
+    if (ocb->offset == 0) {
+        advance(sb_now_ns());
+        status_format();
+    }
+    size_t off = (size_t)ocb->offset;
+    size_t nleft = off < g.status_len ? g.status_len - off : 0;
+    size_t nbytes = _IO_READ_GET_NBYTES(msg);
+    if (nbytes > nleft) {
+        nbytes = nleft;
+    }
+    if (nbytes == 0) {
+        _IO_SET_READ_NBYTES(ctp, 0);
+        return _RESMGR_NPARTS(0);
+    }
+    SETIOV(ctp->iov, g.status + off, nbytes);
+    _IO_SET_READ_NBYTES(ctp, nbytes);
+    ocb->offset += (off_t)nbytes;
+    ocb->attr->flags |= IOFUNC_ATTR_ATIME;
+    return _RESMGR_NPARTS(1);
+}
+
 /* ---------------- main ---------------- */
 
 static void usage(const char *me)
@@ -627,6 +714,7 @@ int main(int argc, char **argv)
     g.t0_ns = g.t_last_ns = sb_now_ns();
     if (dev) {
         g.backend = SB_BACKEND_SERIAL;
+        g.dev = dev;
         ser_init();
         if (have_q90) {
             memcpy(ser.q90, q90, sizeof(q90));
@@ -665,6 +753,8 @@ int main(int argc, char **argv)
     static iofunc_attr_t attr;
     iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &connect_funcs, _RESMGR_IO_NFUNCS, &io_funcs);
     io_funcs.devctl = io_devctl;
+    io_funcs.read = io_read;
+    io_funcs.read64 = io_read;
     iofunc_attr_init(&attr, S_IFCHR | 0666, NULL, NULL);
 
     if (resmgr_attach(dpp, &rattr, SB_ARM_PATH, _FTYPE_ANY, 0,
