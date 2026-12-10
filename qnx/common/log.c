@@ -75,7 +75,9 @@ void sb_log(int severity, const char *fmt, ...)
 
     log_fast(severity, msg);
 
-    FILE *f = severity <= SLOG2_WARNING ? stderr : stdout;
+    /* Same streams as before slog2: errors on stderr, the rest (faults and
+     * holds included) on stdout. */
+    FILE *f = severity <= SLOG2_ERROR ? stderr : stdout;
     fprintf(f, "%s: %s\n", log_name, msg);
     fflush(f);
 }

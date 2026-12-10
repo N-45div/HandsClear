@@ -91,8 +91,21 @@ static void handle_cmd(char *line)
     if (n < 1) {
         return;
     }
-    /* In the system log next to what the command caused: a "crash" here is
-     * followed by the safety monitor's FAULT line. */
+    /* Known commands go into the system log before they take effect, so a
+     * "crash" is followed there by the safety monitor's FAULT line. Anything
+     * else that arrives on the port is dropped without a trace. */
+    static const char *const known[] = {
+        "ai", "unsafe", "filter", "scale", "estop", "resume", "crash", "hang", "reset"
+    };
+    int is_known = 0;
+    for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
+        if (!strcmp(word, known[i])) {
+            is_known = 1;
+        }
+    }
+    if (!is_known) {
+        return;
+    }
     if (n == 2) {
         sb_log(SLOG2_INFO, "dashboard command: %s %ld", word, arg);
     } else {
