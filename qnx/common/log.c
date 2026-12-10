@@ -13,7 +13,9 @@
  *   kernel trace  a user string event (trace_logf), so a tracelogger capture
  *                 opened in the System Profiler shows the event on the same
  *                 timeline as the thread state changes around it.
- *   stdout        the per-process log files under /data/surgbot/log.
+ *   stdout        the per-process log files under /data/surgbot/log
+ *                 (sb_log() only; sb_log_rt() leaves this one out so that it
+ *                 never blocks).
  *
  * Only events are logged, never anything per control cycle.
  */
@@ -52,6 +54,17 @@ void sb_log_init(const char *name)
     log_buf = h;
 }
 
+/* slogger2 + kernel trace. Neither blocks: the slog2 buffer is shared memory
+ * and the trace event is one kernel call. */
+static void log_fast(int severity, const char *msg)
+{
+    if (log_buf != NULL) {
+        slog2c(log_buf, 0, (uint8_t)severity, msg);
+    }
+    /* Dropped by the kernel unless a trace is being captured. */
+    trace_logf(SB_TRACE_EVENT, "%s: %s", log_name, msg);
+}
+
 void sb_log(int severity, const char *fmt, ...)
 {
     char msg[256];
@@ -60,15 +73,25 @@ void sb_log(int severity, const char *fmt, ...)
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
 
-    if (log_buf != NULL) {
-        slog2c(log_buf, 0, (uint8_t)severity, msg);
-    }
-    /* Dropped by the kernel unless a trace is being captured. */
-    trace_logf(SB_TRACE_EVENT, "%s: %s", log_name, msg);
+    log_fast(severity, msg);
 
     FILE *f = severity <= SLOG2_WARNING ? stderr : stdout;
     fprintf(f, "%s: %s\n", log_name, msg);
     fflush(f);
+}
+
+/* For code that a real-time thread is waiting on (the driver's message
+ * handlers, the control loop): no stdout, so no write to a file system in the
+ * way. Read these with slog2info. */
+void sb_log_rt(int severity, const char *fmt, ...)
+{
+    char msg[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+
+    log_fast(severity, msg);
 }
 
 /* Name the calling thread: pidin, the System Profiler and core dumps then

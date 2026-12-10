@@ -20,9 +20,11 @@
 
 #include <stdint.h>
 #include <sys/types.h>
+#ifdef __QNXNTO__
 #include <devctl.h>
 #include <sys/neutrino.h>
 #include <sys/slog2.h>
+#endif   /* the pure-C tests (make check) also build on the host */
 
 #define SB_SHM_NAME     "/surgbot"
 #define SB_SAFETY_NAME  "surgbot_safety"
@@ -192,6 +194,7 @@ int      sb_lat_bin(float us);
 /* log.c - severity is one of slog2's SLOG2_INFO, SLOG2_WARNING, ... */
 void     sb_log_init(const char *name);
 void     sb_log(int severity, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void     sb_log_rt(int severity, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void     sb_thread_name(const char *name);
 
 #endif /* SURGBOT_H */

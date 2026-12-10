@@ -401,7 +401,7 @@ int main(int argc, char **argv)
             /* Demo of a misconfigured system: controller at the AI's priority. */
             int p = unsafe ? SB_PRIO_AI : prio;
             sb_set_prio(unsafe ? SCHED_RR : SCHED_FIFO, p);
-            sb_log(unsafe ? SLOG2_WARNING : SLOG2_INFO, "now at priority %d (%s)", p,
+            sb_log_rt(unsafe ? SLOG2_WARNING : SLOG2_INFO, "now at priority %d (%s)", p,
                    unsafe ? "demo: same as the AI load, round-robin" : "normal, FIFO");
             shm->ctl_prio = p;
             cur_unsafe = unsafe;
