@@ -13,6 +13,7 @@
  * passing, so devarm runs at armctl's priority while serving it).
  * armctl -> safetymon heartbeats are QNX pulses.
  * Statistics for the dashboard live in POSIX shared memory (/surgbot).
+ * Events are logged to slogger2 and to the kernel trace (log.c).
  */
 #ifndef SURGBOT_H
 #define SURGBOT_H
@@ -21,6 +22,7 @@
 #include <sys/types.h>
 #include <devctl.h>
 #include <sys/neutrino.h>
+#include <sys/slog2.h>
 
 #define SB_SHM_NAME     "/surgbot"
 #define SB_SAFETY_NAME  "surgbot_safety"
@@ -91,6 +93,10 @@ typedef union {
 /* ---- pulse codes ---- */
 #define SB_PULSE_TICK       (_PULSE_CODE_MINAVAIL + 1)
 #define SB_PULSE_HEARTBEAT  (_PULSE_CODE_MINAVAIL + 2)
+
+/* ---- kernel trace ---- */
+/* User event code of every SurgBot event in a tracelogger capture. */
+#define SB_TRACE_EVENT      (_NTO_TRACE_USERFIRST + 0x5b)
 
 /* ---- shared memory ---- */
 #define SB_MAGIC      0x53424f54u   /* "SBOT" */
@@ -182,5 +188,10 @@ int      sb_set_prio(int policy, int prio);
 void     sb_seq_write_begin(volatile uint32_t *seq);
 void     sb_seq_write_end(volatile uint32_t *seq);
 int      sb_lat_bin(float us);
+
+/* log.c - severity is one of slog2's SLOG2_INFO, SLOG2_WARNING, ... */
+void     sb_log_init(const char *name);
+void     sb_log(int severity, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void     sb_thread_name(const char *name);
 
 #endif /* SURGBOT_H */

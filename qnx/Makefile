@@ -11,7 +11,9 @@ OUT    := build/$(ARCH)
 CFLAGS := -Vgcc_nto$(ARCH) -O2 -g -Wall -Wextra -std=gnu11 -Icommon
 LDLIBS := -lm
 
-COMMON := common/shm.c common/rt.c
+# Shared by every SurgBot process; log.c needs the slogger2 client library.
+COMMON := common/shm.c common/rt.c common/log.c
+COMMON_LIBS := -lslog2
 KIN    := common/kin.c
 HDRS   := common/surgbot.h common/kin.h
 
@@ -27,19 +29,19 @@ $(OUT):
 	mkdir -p $@
 
 $(OUT)/devarm: devarm/devarm.c $(COMMON) $(KIN) $(HDRS) $(PROTO) | $(OUT)
-	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ devarm/devarm.c $(COMMON) $(KIN) $(LDLIBS)
+	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ devarm/devarm.c $(COMMON) $(KIN) $(LDLIBS) $(COMMON_LIBS)
 
 $(OUT)/armctl: armctl/armctl.c $(COMMON) $(KIN) $(HDRS) | $(OUT)
-	$(QCC) $(CFLAGS) -o $@ armctl/armctl.c $(COMMON) $(KIN) $(LDLIBS)
+	$(QCC) $(CFLAGS) -o $@ armctl/armctl.c $(COMMON) $(KIN) $(LDLIBS) $(COMMON_LIBS)
 
 $(OUT)/safetymon: safetymon/safetymon.c $(COMMON) $(HDRS) | $(OUT)
-	$(QCC) $(CFLAGS) -o $@ safetymon/safetymon.c $(COMMON) $(LDLIBS)
+	$(QCC) $(CFLAGS) -o $@ safetymon/safetymon.c $(COMMON) $(LDLIBS) $(COMMON_LIBS)
 
 $(OUT)/telemetry: telemetry/telemetry.c $(COMMON) $(HDRS) | $(OUT)
-	$(QCC) $(CFLAGS) -o $@ telemetry/telemetry.c $(COMMON) $(LDLIBS) -lsocket
+	$(QCC) $(CFLAGS) -o $@ telemetry/telemetry.c $(COMMON) $(LDLIBS) $(COMMON_LIBS) -lsocket
 
 $(OUT)/aiload: aiload/aiload.c $(COMMON) $(HDRS) | $(OUT)
-	$(QCC) $(CFLAGS) -o $@ aiload/aiload.c $(COMMON) $(LDLIBS)
+	$(QCC) $(CFLAGS) -o $@ aiload/aiload.c $(COMMON) $(LDLIBS) $(COMMON_LIBS)
 
 $(OUT)/vcpu_spin: vcpuspin/vcpu_spin.c | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ vcpuspin/vcpu_spin.c

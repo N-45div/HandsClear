@@ -97,6 +97,9 @@ static int infer(worker_t *w)
 static void *worker_main(void *arg)
 {
     worker_t *w = arg;
+    char name[32];
+    snprintf(name, sizeof(name), "ai-worker-%d", w->idx);
+    sb_thread_name(name);
     sb_set_prio(SCHED_RR, SB_PRIO_AI);
     unsigned frame_no = (unsigned)w->idx * 13u;
     volatile int sink = 0;
@@ -114,6 +117,9 @@ static void *worker_main(void *arg)
 
 int main(void)
 {
+    sb_log_init("aiload");
+    sb_thread_name("ai-main");
+
     shm = sb_shm_open();
     if (shm == NULL) {
         return 1;
@@ -146,12 +152,16 @@ int main(void)
         }
     }
     sb_set_prio(SCHED_RR, SB_PRIO_AI);
-    printf("aiload: %d workers ready at priority %d (round-robin)\n", MAX_WORKERS, SB_PRIO_AI);
-    fflush(stdout);
+    sb_log(SLOG2_INFO, "%d workers ready at priority %d (round-robin)", MAX_WORKERS, SB_PRIO_AI);
 
+    uint32_t active = 0;
     for (;;) {
         int n = shm->cmd_ai_threads;
         shm->ai_threads = (uint32_t)(n < 0 ? 0 : (n > MAX_WORKERS ? MAX_WORKERS : n));
+        if (shm->ai_threads != active) {
+            active = shm->ai_threads;
+            sb_log(SLOG2_INFO, "%u of %d workers running", active, MAX_WORKERS);
+        }
         usleep(100000);
     }
 }

@@ -13,7 +13,7 @@
  *   5. publish statistics to shared memory for the dashboard
  *
  * Usage: armctl [-p prio] [-f filter_hz] [-N] [-z x,y,z,r]
- *   -N  do not request TIMER_PRECISE (tick-aligned timer, for comparison)
+ *   -N  do not request TIMER_PRECISE (timer with the default tolerance, for comparison)
  *   -z  no-go zone centre and radius in mm
  */
 #include <errno.h>
@@ -89,6 +89,9 @@ int main(int argc, char **argv)
         }
     }
 
+    sb_log_init("armctl");
+    sb_thread_name("control-1khz");
+
     sb_shm_t *shm = sb_shm_open();
     if (shm == NULL) {
         return 1;
@@ -108,7 +111,7 @@ int main(int argc, char **argv)
     }
     int safety_coid = open_safety(20);
     if (safety_coid == -1) {
-        fprintf(stderr, "armctl: safety monitor not found, running without heartbeats\n");
+        sb_log(SLOG2_WARNING, "safety monitor not found, running without heartbeats");
     }
 
     sb_geom_t geom;
@@ -177,12 +180,11 @@ int main(int argc, char **argv)
     if (ClockPeriod(CLOCK_REALTIME, NULL, &cp, 0) == -1) {
         cp.nsec = 0;
     }
-    printf("armctl: pid %d prio %d, period %llu us, timer %s, system tick %lu us, "
-           "filter %.1f Hz, no-go (%.0f,%.0f,%.0f) r=%.0f mm\n",
+    sb_log(SLOG2_INFO, "pid %d prio %d, period %llu us, timer %s, clock period %lu us, "
+           "filter %.1f Hz, no-go (%.0f,%.0f,%.0f) r=%.0f mm",
            getpid(), prio, (unsigned long long)(SB_PERIOD_NS / 1000),
-           precise ? "PRECISE" : "tick-aligned", (unsigned long)(cp.nsec / 1000),
+           precise ? "PRECISE" : "default tolerance", (unsigned long)(cp.nsec / 1000),
            filter_hz, nogo_c[0], nogo_c[1], nogo_c[2], nogo_r);
-    fflush(stdout);
 
     /* ---- publish static info ---- */
     sb_seq_write_begin(&shm->ctl_seq);
@@ -399,6 +401,8 @@ int main(int argc, char **argv)
             /* Demo of a misconfigured system: controller at the AI's priority. */
             int p = unsafe ? SB_PRIO_AI : prio;
             sb_set_prio(unsafe ? SCHED_RR : SCHED_FIFO, p);
+            sb_log(unsafe ? SLOG2_WARNING : SLOG2_INFO, "now at priority %d (%s)", p,
+                   unsafe ? "demo: same as the AI load, round-robin" : "normal, FIFO");
             shm->ctl_prio = p;
             cur_unsafe = unsafe;
         }

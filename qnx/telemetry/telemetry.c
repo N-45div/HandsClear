@@ -91,6 +91,13 @@ static void handle_cmd(char *line)
     if (n < 1) {
         return;
     }
+    /* In the system log next to what the command caused: a "crash" here is
+     * followed by the safety monitor's FAULT line. */
+    if (n == 2) {
+        sb_log(SLOG2_INFO, "dashboard command: %s %ld", word, arg);
+    } else {
+        sb_log(SLOG2_INFO, "dashboard command: %s", word);
+    }
     if (!strcmp(word, "ai") && n == 2) {
         shm->cmd_ai_threads = (int32_t)(arg < 0 ? 0 : (arg > 8 ? 8 : arg));
     } else if (!strcmp(word, "unsafe") && n == 2) {
@@ -137,6 +144,9 @@ int main(int argc, char **argv)
         rate = 30;
     }
 
+    sb_log_init("telemetry");
+    sb_thread_name("telemetry");
+
     shm = sb_shm_open();
     if (shm == NULL) {
         return 1;
@@ -168,8 +178,7 @@ int main(int argc, char **argv)
     }
     fcntl(rx, F_SETFL, fcntl(rx, F_GETFL) | O_NONBLOCK);
 
-    printf("telemetry: -> %s:%d at %d Hz, commands on :%d\n", host, port, rate, lport);
-    fflush(stdout);
+    sb_log(SLOG2_INFO, "-> %s:%d at %d Hz, commands on :%d", host, port, rate, lport);
 
     static sb_shm_t snap;
     uint64_t last_win = 0;

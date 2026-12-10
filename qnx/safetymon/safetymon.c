@@ -112,7 +112,7 @@ static int arm_ctl(int dcmd, uint32_t mask)
     }
     int rc = devctl(arm_fd, dcmd, &mask, sizeof(mask), NULL);
     if (rc != EOK) {
-        fprintf(stderr, "safetymon: devctl failed: %s\n", strerror(rc));
+        sb_log(SLOG2_ERROR, "devctl on %s failed: %s", SB_ARM_PATH, strerror(rc));
         close(arm_fd);
         arm_fd = -1;
         return -1;
@@ -138,8 +138,7 @@ static void fault(const char *why, uint64_t now)
     shm->safe_state = state;
     sb_seq_write_end(&shm->safe_seq);
 
-    printf("safetymon: FAULT '%s' - arm held %.3f ms after last heartbeat\n", why, detect_ms);
-    fflush(stdout);
+    sb_log(SLOG2_WARNING, "FAULT '%s' - arm held %.3f ms after last heartbeat", why, detect_ms);
 }
 
 static void on_heartbeat(uint64_t now, uint32_t idx)
@@ -176,11 +175,10 @@ static void on_heartbeat(uint64_t now, uint32_t idx)
         if (state == SB_SAFE_HOLDING) {
             float rec = (float)(now - fault_ns) / 1e6f;
             shm->last_recover_ms = rec;
-            printf("safetymon: controller healthy again, arm released after %.1f ms\n", rec);
+            sb_log(SLOG2_INFO, "controller healthy again, arm released after %.1f ms", rec);
         } else {
-            printf("safetymon: controller healthy, arm released\n");
+            sb_log(SLOG2_INFO, "controller healthy, arm released");
         }
-        fflush(stdout);
         state = SB_SAFE_RUNNING;
         publish();
     }
@@ -191,11 +189,10 @@ static pid_t spawn_ctl(char **argv)
     pid_t pid;
     int rc = posix_spawn(&pid, argv[0], NULL, NULL, argv, environ);
     if (rc != 0) {
-        fprintf(stderr, "safetymon: spawn %s: %s\n", argv[0], strerror(rc));
+        sb_log(SLOG2_ERROR, "spawn %s: %s", argv[0], strerror(rc));
         return -1;
     }
-    printf("safetymon: started controller %s (pid %d)\n", argv[0], pid);
-    fflush(stdout);
+    sb_log(SLOG2_INFO, "started controller %s (pid %d)", argv[0], pid);
     return pid;
 }
 
@@ -214,6 +211,9 @@ int main(int argc, char **argv)
         }
     }
     char **ctl_argv = (optind < argc) ? &argv[optind] : NULL;
+
+    sb_log_init("safetymon");
+    sb_thread_name("watchdog");
 
     shm = sb_shm_open();
     if (shm == NULL) {
@@ -249,10 +249,9 @@ int main(int argc, char **argv)
     sb_seq_write_end(&shm->safe_seq);
 
     pid_t child = ctl_argv ? spawn_ctl(ctl_argv) : -1;
-    printf("safetymon: watching '%s', window %llu us, miss limit %u/%u, restart %s\n",
+    sb_log(SLOG2_INFO, "watching '%s', window %llu us, miss limit %u/%u, restart %s",
            SB_SAFETY_NAME, (unsigned long long)(window_ns / 1000), miss_limit, SB_MISS_WIN,
            restart ? "on" : "off");
-    fflush(stdout);
 
     uint32_t reset_seen = shm->cmd_reset_seq;
     sm_msg_t msg;

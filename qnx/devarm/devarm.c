@@ -257,8 +257,7 @@ static void *ser_rx_thread(void *arg)
                 pthread_mutex_unlock(&ser.mu);
             } else if (body > 0 && line[0] == 'I') {
                 line[body] = '\0';
-                printf("devarm: board says %s\n", line);
-                fflush(stdout);
+                sb_log(SLOG2_INFO, "board says %s", line);
             } else {
                 pthread_mutex_lock(&ser.mu);
                 ser.rx_bad++;
@@ -315,7 +314,7 @@ static int ser_open(const char *dev, int baud)
         perror("devarm: pthread_create");
         return -1;
     }
-    pthread_setname_np(tid, "serial-rx");
+    pthread_setname_np(tid, "serial-rx");   /* shows up in pidin and in traces */
     return 0;
 }
 
@@ -350,8 +349,7 @@ static void ser_update(uint64_t now)
         bh |= SB_HOLD_ESTOP;
     }
     if (bh != ser.hold_prev) {
-        printf("devarm: arm board %s\n", hold_text(bh));
-        fflush(stdout);
+        sb_log(bh ? SLOG2_WARNING : SLOG2_INFO, "arm board %s", hold_text(bh));
         ser.hold_prev = bh;
     }
     g.board_hold = bh;
@@ -397,8 +395,7 @@ static void ser_update(uint64_t now)
     if ((st.btn & SBP_BTN_B) && !(ser.btn_prev & SBP_BTN_B) &&
         (st.flags & SBP_F_LATCHED) && !(st.flags & SBP_F_ESTOP)) {
         ser_send("R");
-        printf("devarm: resume requested by the surgeon\n");
-        fflush(stdout);
+        sb_log(SLOG2_INFO, "resume requested by the surgeon");
     }
     ser.btn_prev = st.btn;
 }
@@ -596,6 +593,8 @@ int main(int argc, char **argv)
 
     memset(&g, 0, sizeof(g));
     g.rng = 12345u;
+    sb_log_init("devarm");
+    sb_thread_name("resmgr");
     while ((opt = getopt(argc, argv, "ns:b:i:o:g:J:T:")) != -1) {
         switch (opt) {
         case 'n': no_boot_hold = 1; break;
@@ -681,16 +680,15 @@ int main(int argc, char **argv)
     }
 
     if (dev) {
-        printf("devarm: %s ready (backend=serial on %s at %d baud, boot hold=%s)\n",
+        sb_log(SLOG2_INFO, "%s ready (backend=serial on %s at %d baud, boot hold=%s)",
                SB_ARM_PATH, dev, baud, no_boot_hold ? "off" : "safety");
-        printf("devarm: servo 90 deg = joint %.0f, %.0f, %.0f deg; signs %+.0f %+.0f %+.0f; "
-               "grip %.0f..%.0f deg\n", ser.q90[0], ser.q90[1], ser.q90[2],
+        sb_log(SLOG2_INFO, "servo 90 deg = joint %.0f, %.0f, %.0f deg; signs %+.0f %+.0f %+.0f; "
+               "grip %.0f..%.0f deg", ser.q90[0], ser.q90[1], ser.q90[2],
                ser.sign[0], ser.sign[1], ser.sign[2], ser.grip_open, ser.grip_closed);
     } else {
-        printf("devarm: %s ready (backend=sim, boot hold=%s)\n",
+        sb_log(SLOG2_INFO, "%s ready (backend=sim, boot hold=%s)",
                SB_ARM_PATH, no_boot_hold ? "off" : "safety");
     }
-    fflush(stdout);
 
     for (;;) {
         if (resmgr_block(ctp) == NULL) {
