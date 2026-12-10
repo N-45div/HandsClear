@@ -5,6 +5,10 @@ qnx/build/
 *.ifs
 *.vmdk
 
+# Kernel event traces captured with host/scripts/trace.sh
+trace/
+*.kev
+
 # Python
 __pycache__/
 *.pyc

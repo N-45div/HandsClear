@@ -20,7 +20,6 @@ make -C "$ROOT/qnx" ARCH="$ARCH"
 
 ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "mkdir -p /data/surgbot/bin /data/surgbot/log"
 scp -q "${SSH_OPTS[@]}" "$ROOT/qnx/build/$ARCH/"* "root@$QNX_IP:/data/surgbot/bin/"
-scp -q "${SSH_OPTS[@]}" "$ROOT/qnx/scripts/surgbot-start.sh" "$ROOT/qnx/scripts/surgbot-stop.sh" \
-    "root@$QNX_IP:/data/surgbot/"
+scp -q "${SSH_OPTS[@]}" "$ROOT"/qnx/scripts/surgbot-*.sh "root@$QNX_IP:/data/surgbot/"
 ssh "${SSH_OPTS[@]}" "root@$QNX_IP" \
     "chmod +x /data/surgbot/*.sh /data/surgbot/bin/* && HOST_IP=$HOST_IP /data/surgbot/surgbot-start.sh"
