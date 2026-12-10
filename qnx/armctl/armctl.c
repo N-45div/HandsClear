@@ -9,7 +9,7 @@
  *   3. motion scaling, tremor filter (2nd-order Butterworth low-pass),
  *      spherical no-go zone around a critical structure, inverse kinematics,
  *      joint rate limiting
- *   4. heartbeat pulse to the safety monitor
+ *   4. heartbeat pulse to the safety monitor (only if step 2 worked)
  *   5. publish statistics to shared memory for the dashboard
  *
  * Usage: armctl [-p prio] [-f filter_hz] [-N] [-z x,y,z,r]
@@ -35,6 +35,14 @@
 #include "kin.h"
 
 #define JOINT_VMAX  4.0f    /* rad/s, joint rate limit */
+
+/* Cycles in a row the driver may refuse or fail the exchange before this
+ * process gives up and exits. A controller that cannot reach the arm is not
+ * a healthy controller: it stops sending heartbeats at the first failure, so
+ * the safety monitor holds the arm, and by exiting it gets restarted with a
+ * fresh connection once /dev/surgarm is back (the driver is just another
+ * process and can be restarted on its own). */
+#define XCHG_FAIL_MAX  50
 
 static int open_arm(void)
 {
@@ -209,6 +217,7 @@ int main(int argc, char **argv)
     int scale_pct = shm->cmd_scale_pct > 0 ? shm->cmd_scale_pct : 20;
     uint32_t reset_seen = shm->cmd_reset_seq;
     uint64_t heartbeat_fail = 0;
+    int xchg_fail = 0;
     const float vstep = JOINT_VMAX * (float)(SB_PERIOD_NS * 1e-9);
 
     /* per-window accumulators */
@@ -250,6 +259,11 @@ int main(int argc, char **argv)
         rc = devctl(fd, DCMD_SB_XCHG, &x, sizeof(x), NULL);
         if (rc == EOK) {
             st = x.state;
+            xchg_fail = 0;
+        } else if (++xchg_fail >= XCHG_FAIL_MAX) {
+            sb_log(SLOG2_ERROR, "%s is not taking commands (%s): exiting to be restarted",
+                   SB_ARM_PATH, rc == EBUSY ? "another controller owns the arm" : strerror(rc));
+            return 2;
         }
         sb_fk(&geom, st.meas.q, tip_meas);
 
@@ -314,7 +328,9 @@ int main(int argc, char **argv)
         }
 
         /* ---- 3. heartbeat to the safety monitor ---- */
-        if (safety_coid != -1) {
+        if (xchg_fail != 0) {
+            /* No exchange with the arm, no heartbeat: let the monitor see it. */
+        } else if (safety_coid != -1) {
             if (MsgSendPulse(safety_coid, SB_PRIO_SAFETY, SB_PULSE_HEARTBEAT,
                              (int)(uint32_t)n)   /* timer period index */ == -1) {
                 ConnectDetach(safety_coid);
