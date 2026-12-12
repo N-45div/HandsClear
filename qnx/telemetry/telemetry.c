@@ -13,7 +13,7 @@
  *        crash         SIGKILL the controller (safety monitor must react)
  *        hang <ms>     SIGSTOP the controller for <ms>, then SIGCONT
  *        reset         reset statistics
- *        in | out | claim NAME CODE   passed on to /dev/cell, which decides
+ *        in | out NAME CODE   passed on to /dev/cell, which decides
  *
  * Usage: telemetry [-H host_ip] [-P port] [-L listen_port] [-r rate_hz]
  */
@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -91,33 +92,77 @@ static int arm_request(int dcmd, void *data, size_t len)
     return -1;
 }
 
+/* ---- the cell keeper, from a thread of its own ----
+ * If it hangs, only this thread waits. The stop button and the state of the
+ * arm must not depend on it. */
+static struct {
+    pthread_mutex_t mu;
+    char     ask[4][64];        /* requests waiting, oldest first */
+    int      asks;
+    char     text[640];         /* what /dev/cell said last */
+    size_t   len;
+    uint64_t at_ns;
+} cell = { .mu = PTHREAD_MUTEX_INITIALIZER };
+
+static void *cell_thread(void *arg)
+{
+    (void)arg;
+    sb_thread_name("cell-client");
+    for (;;) {
+        char ask[64] = "", text[sizeof(cell.text)];
+        pthread_mutex_lock(&cell.mu);
+        if (cell.asks) {
+            memcpy(ask, cell.ask[0], sizeof(ask));
+            memmove(cell.ask[0], cell.ask[1], sizeof(cell.ask) - sizeof(cell.ask[0]));
+            memset(cell.ask[--cell.asks], 0, sizeof(cell.ask[0]));
+        }
+        pthread_mutex_unlock(&cell.mu);
+
+        int fd = open(SB_CELL_PATH, ask[0] ? O_RDWR : O_RDONLY);
+        ssize_t n = -1;
+        if (fd != -1) {
+            if (ask[0]) {
+                (void)!write(fd, ask, strlen(ask));     /* the answer is in the text */
+                memset(ask, 0, sizeof(ask));
+            }
+            n = read(fd, text, sizeof(text) - 1);
+            close(fd);
+        }
+        pthread_mutex_lock(&cell.mu);
+        cell.len = n > 0 ? (size_t)n : 0;
+        memcpy(cell.text, text, cell.len);
+        cell.at_ns = sb_now_ns();
+        pthread_mutex_unlock(&cell.mu);
+        usleep(50000);
+    }
+    return NULL;
+}
+
 /* Sign in or out. The code goes to the cell keeper and into no log. */
 static void cell_request(const char *line)
 {
-    int fd = open(SB_CELL_PATH, O_WRONLY);
-    if (fd != -1) {
-        (void)!write(fd, line, strlen(line));
-        close(fd);
+    pthread_mutex_lock(&cell.mu);
+    if (cell.asks < 4 && strlen(line) < sizeof(cell.ask[0])) {
+        strcpy(cell.ask[cell.asks++], line);
     }
+    pthread_mutex_unlock(&cell.mu);
 }
 
-/* The keeper's own text, as JSON. Every part of it is checked: names and
- * messages are printable and carry no quotes (cell.c), and are cut here. */
+/* The keeper's own text, as JSON. Names and messages are printable and carry
+ * no quotes (cell.c); make sure of it here anyway. */
 static void put_cell(void)
 {
-    char text[640], *save = NULL;
-    ssize_t n = -1;
-    int fd = open(SB_CELL_PATH, O_RDONLY);
-    if (fd != -1) {
-        n = read(fd, text, sizeof(text) - 1);
-        close(fd);
-    }
-    if (n <= 0) {
+    char text[sizeof(cell.text)], *save = NULL;
+    pthread_mutex_lock(&cell.mu);
+    size_t n = sb_now_ns() - cell.at_ns < 1000000000ull ? cell.len : 0;
+    memcpy(text, cell.text, n);
+    pthread_mutex_unlock(&cell.mu);
+    if (n == 0) {
         put("\"cell\":null,");
         return;
     }
     text[n] = '\0';
-    for (ssize_t i = 0; i < n; i++) {
+    for (size_t i = 0; i < n; i++) {
         if (text[i] == '"' || text[i] == '\\' || (text[i] < ' ' && text[i] != '\n')) {
             text[i] = '?';
         }
@@ -150,7 +195,7 @@ static void handle_cmd(char *line)
 {
     char word[16] = "";
     long arg = 0;
-    if (!strncmp(line, "in ", 3) || !strncmp(line, "out ", 4) || !strncmp(line, "claim ", 6)) {
+    if (!strncmp(line, "in ", 3) || !strncmp(line, "out ", 4)) {
         cell_request(line);
         return;
     }
@@ -240,6 +285,12 @@ int main(int argc, char **argv)
         return 1;
     }
     sb_set_prio(SCHED_RR, SB_PRIO_TELEMETRY);
+
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, cell_thread, NULL) != 0) {
+        fprintf(stderr, "telemetry: no thread\n");
+        return 1;
+    }
 
     int tx = socket(AF_INET, SOCK_DGRAM, 0);
     int rx = socket(AF_INET, SOCK_DGRAM, 0);

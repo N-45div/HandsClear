@@ -6,7 +6,7 @@
  * and does nothing else. Under the security policy its type can open that one
  * path and a socket: not the arm, not the list of people (qnx/image).
  *
- * Usage: vision [-L port]
+ * Usage: vision [-L port] [-U uid:gid]
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -17,18 +17,22 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <secpol/ids.h>
 
 #include "surgbot.h"
 
 int main(int argc, char **argv)
 {
     int port = 5007, opt;
-    while ((opt = getopt(argc, argv, "L:")) != -1) {
-        if (opt != 'L') {
-            fprintf(stderr, "usage: %s [-L port]\n", argv[0]);
+    const char *run_as = NULL;
+    while ((opt = getopt(argc, argv, "L:U:")) != -1) {
+        switch (opt) {
+        case 'L': port = atoi(optarg); break;
+        case 'U': run_as = optarg; break;
+        default:
+            fprintf(stderr, "usage: %s [-L port] [-U uid:gid]\n", argv[0]);
             return 1;
         }
-        port = atoi(optarg);
     }
     sb_log_init("vision");
     sb_thread_name("vision");
@@ -44,7 +48,11 @@ int main(int argc, char **argv)
         perror("vision: socket");
         return 1;
     }
-    sb_log(SLOG2_INFO, "camera reports on :%d", port);
+    if (run_as != NULL && set_ids_from_arg(run_as) != EOK) {
+        fprintf(stderr, "vision: -U %s: %s\n", run_as, strerror(errno));
+        return 1;
+    }
+    sb_log(SLOG2_INFO, "camera reports on :%d, running as uid %d", port, (int)geteuid());
 
     int fd = -1;
     for (;;) {

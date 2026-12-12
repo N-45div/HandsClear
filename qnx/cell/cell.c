@@ -4,9 +4,10 @@
  * The arm may start only when this program keeps telling the arm driver that
  * the cell is clear. It owns two paths:
  *
- *   /dev/cell          write "in NAME CODE", "out NAME CODE" or
- *                      "claim NAME CODE" (the unknown person was me);
- *                      read for the list. "override NAME" is for root only.
+ *   /dev/cell          write "in NAME CODE" or "out NAME CODE"; read for the
+ *                      list. "override NAME" is for root on this machine only:
+ *                      a supervisor who went and looked. "unknown" has no other
+ *                      way off the list.
  *   /dev/cell-camera   write only: "clear T", "hand T", "blind T". This is all
  *                      the AI can reach. It can veto movement and it can put
  *                      an unknown person on the list. It cannot take anybody
@@ -15,6 +16,8 @@
  * Why a crash cannot lose somebody:
  *   - the list is in a file, written and synced before the person is told
  *     "signed in"; a missing or damaged file counts as "unknown is inside"
+ *   - if the file cannot be written, the arm is held until it can, and a note
+ *     in shared memory makes a restart start from "unknown" too
  *   - the driver holds the arm unless it hears from this program, so while it
  *     is dead, hung or starting up the arm stays held (devarm.c)
  *   - every one of those holds also needs somebody to press start afterwards
@@ -32,6 +35,7 @@
 #include <unistd.h>
 #include <sys/iofunc.h>      /* before dispatch.h: it defines the OCB type */
 #include <sys/dispatch.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <secpol/ids.h>
 #include <secpol/secpol.h>
@@ -40,8 +44,11 @@
 #include "surgbot.h"
 
 #define TICK_NS      50000000ull
-#define WRONG_MAX    3              /* wrong codes before a pause */
-#define WRONG_MS     10000u
+#define WRONG_MAX    3              /* wrong codes for one name before a pause */
+#define WRONG_MS     10000u         /* first pause, doubled every time */
+#define WRONG_MS_MAX 600000u
+#define RETRY_MS     1000u
+#define UNSAVED      "/cell-unsaved"
 
 static struct {
     sb_roster_t  roster;
@@ -51,8 +58,17 @@ static struct {
     const char  *file;
     int          arm_fd;
     uint32_t     told;              /* last hold bits the driver accepted */
-    int          wrong;
-    uint64_t     locked_until_ms;
+    int          unsaved;           /* the file does not say what we know */
+    uint64_t     retry_ms;
+    int          refused;           /* the driver listens to another keeper */
+    /* Wrong codes, for each person on the list. Only that person's own code,
+     * or leaving the list, forgets them. */
+    struct {
+        char     name[SB_NAME_MAX];
+        int      wrong;
+        uint32_t pause_ms;
+        uint64_t until_ms;
+    } guess[SB_ROSTER_MAX];
     char         msg[64];           /* what happened last, for the screen */
     uint32_t     msg_seq;
     char         text[640];
@@ -86,15 +102,63 @@ static int save(const sb_roster_t *r)
     }
     int ok = write(fd, &t, sizeof(t)) == (ssize_t)sizeof(t) && fsync(fd) == 0;
     ok = close(fd) == 0 && ok;
-    /* The old record stays whole until the new one takes its name. */
-    return ok && rename(tmp, c.file) == 0 ? 0 : -1;
+    /* The old record stays whole until the new one takes its name, and the
+     * new name counts only once the directory is on the disk too. */
+    if (!ok || rename(tmp, c.file) != 0) {
+        return -1;
+    }
+    char dir[256];
+    snprintf(dir, sizeof(dir), "%s", c.file);
+    char *slash = strrchr(dir, '/');
+    strcpy(slash ? (slash == dir ? slash + 1 : slash) : dir, slash ? "" : ".");
+    fd = open(dir, O_RDONLY);
+    if (fd == -1 || fsync(fd) != 0) {
+        sync();
+    }
+    if (fd != -1) {
+        close(fd);
+    }
+    return 0;
+}
+
+/* Write down what we know. While that fails the arm stays held, and whoever
+ * starts next must not believe the old file. */
+static int record(void)
+{
+    if (save(&c.roster) == 0) {
+        if (c.unsaved) {
+            c.unsaved = 0;
+            shm_unlink(UNSAVED);
+            sb_log_rt(SLOG2_INFO, "the record is written again");
+        }
+        return 0;
+    }
+    int e = errno ? errno : EIO;
+    if (!c.unsaved) {
+        c.unsaved = 1;
+        int fd = shm_open(UNSAVED, O_CREAT | O_RDWR, 0600);
+        if (fd != -1) {
+            close(fd);
+        }
+        unlink(c.file);
+        sb_log_rt(SLOG2_ERROR, "cannot write the record: %s. The arm stays held", strerror(e));
+    }
+    c.retry_ms = now_ms() + RETRY_MS;
+    errno = e;
+    return -1;
 }
 
 static void load(void)
 {
     char buf[sizeof(sb_roster_t) + 1];
     ssize_t n = -1;
-    int fd = open(c.file, O_RDONLY);
+    int fd = shm_open(UNSAVED, O_RDONLY, 0);
+    if (fd != -1) {
+        close(fd);              /* the last keeper could not write all it knew */
+        fd = -1;
+    } else {
+        fd = open(c.file, O_RDONLY);
+    }
     if (fd != -1) {
         n = read(fd, buf, sizeof(buf));
         close(fd);
@@ -113,7 +177,7 @@ static void load(void)
 
 static uint32_t wanted(void)
 {
-    uint32_t hold = c.roster.n ? SB_HOLD_PEOPLE : 0;
+    uint32_t hold = c.roster.n || c.unsaved ? SB_HOLD_PEOPLE : 0;
     if (c.camera && sb_cam_now(&c.cam, now_ms()) != SB_CAM_CLEAR) {
         hold |= SB_HOLD_CAMERA;
     }
@@ -126,7 +190,7 @@ static void tell_driver(void)
 {
     uint32_t hold = wanted();
     if (c.arm_fd == -1) {
-        c.arm_fd = open(SB_ARM_PATH, O_RDWR | O_CLOEXEC);
+        c.arm_fd = open(SB_ARM_CELL_PATH, O_WRONLY | O_CLOEXEC);
         if (c.arm_fd == -1) {
             c.told = SB_HOLD_CELL;
             return;
@@ -135,9 +199,14 @@ static void tell_driver(void)
     int rc = devctl(c.arm_fd, DCMD_SB_CELL, &hold, sizeof(hold), NULL);
     if (rc == EOK) {
         c.told = hold;
+        c.refused = 0;
         return;
     }
     c.told = SB_HOLD_CELL;
+    if (rc == EBUSY && !c.refused) {
+        c.refused = 1;
+        sb_log_rt(SLOG2_ERROR, "the arm driver listens to another keeper");
+    }
     if (rc != EBUSY) {
         close(c.arm_fd);
         c.arm_fd = -1;
@@ -148,6 +217,9 @@ static int on_tick(message_context_t *ctp, int code, unsigned flags, void *handl
 {
     (void)ctp; (void)code; (void)flags; (void)handle;
     uint64_t now = now_ms();
+    if (c.unsaved && now >= c.retry_ms) {
+        record();
+    }
     if (c.camera) {
         static const char *const word[] = { "silent", "clear", "sees a hand", "blind" };
         int cam = sb_cam_now(&c.cam, now);
@@ -157,9 +229,7 @@ static int on_tick(message_context_t *ctp, int code, unsigned flags, void *handl
         }
         if (sb_cam_person(&c.cam, now) && sb_roster_seen(&c.roster)) {
             tell_driver();
-            if (save(&c.roster) != 0) {
-                unlink(c.file);      /* no record means occupied */
-            }
+            record();
             say(SLOG2_WARNING, "camera: a hand, and nobody signed in%s%s", "", "");
         }
     }
@@ -168,6 +238,27 @@ static int on_tick(message_context_t *ctp, int code, unsigned flags, void *handl
 }
 
 /* ---- requests ---- */
+
+/* The wrong-code counter of somebody on the list; made when first needed. */
+static int guess_slot(const char *name)
+{
+    int spare = 0;
+    for (int i = 0; i < SB_ROSTER_MAX; i++) {
+        if (!strcmp(c.guess[i].name, name)) {
+            return i;
+        }
+        int used = 0;
+        for (uint32_t k = 0; k < c.roster.n; k++) {
+            used |= !strcmp(c.guess[i].name, c.roster.who[k].name);
+        }
+        if (!used) {
+            spare = i;              /* as many slots as people: one is always spare */
+        }
+    }
+    memset(&c.guess[spare], 0, sizeof(c.guess[0]));
+    snprintf(c.guess[spare].name, sizeof(c.guess[0].name), "%s", name);
+    return spare;
+}
 
 static int is_root(resmgr_context_t *ctp)
 {
@@ -184,19 +275,22 @@ static int request(resmgr_context_t *ctp, const char *line)
 
     if (n == 3 && !strcmp(verb, "in")) {
         rc = sb_roster_enter(&next, name, code);
-    } else if (n == 3 && !strcmp(verb, "claim")) {
-        rc = sb_roster_claim(&next, name, code);
     } else if (n == 3 && !strcmp(verb, "out")) {
-        if (now_ms() < c.locked_until_ms) {
-            say(SLOG2_WARNING, "out refused%s%s: too many wrong codes, wait", "", "");
-            return EAGAIN;
-        }
         rc = sb_roster_leave(&next, name, code);
-        if (rc == SB_R_CODE && ++c.wrong >= WRONG_MAX) {
-            c.wrong = 0;
-            c.locked_until_ms = now_ms() + WRONG_MS;
-        } else if (rc == SB_R_OK) {
-            c.wrong = 0;
+        if (rc == SB_R_OK || rc == SB_R_CODE) {
+            int g = guess_slot(name);
+            if (now_ms() < c.guess[g].until_ms) {
+                say(SLOG2_WARNING, "out refused%s%s: too many wrong codes, wait", "", "");
+                return EAGAIN;      /* also for the right code: no hint */
+            }
+            if (rc == SB_R_OK) {
+                memset(&c.guess[g], 0, sizeof(c.guess[0]));
+            } else if (++c.guess[g].wrong >= WRONG_MAX) {
+                uint32_t pause = c.guess[g].pause_ms ? c.guess[g].pause_ms * 2 : WRONG_MS;
+                c.guess[g].wrong = 0;
+                c.guess[g].pause_ms = pause > WRONG_MS_MAX ? WRONG_MS_MAX : pause;
+                c.guess[g].until_ms = now_ms() + c.guess[g].pause_ms;
+            }
         }
     } else if (n == 2 && !strcmp(verb, "override")) {
         if (!is_root(ctp)) {
@@ -217,11 +311,10 @@ static int request(resmgr_context_t *ctp, const char *line)
         /* Coming in: hold the arm first, then write it down, then answer. */
         c.roster = next;
         tell_driver();
-        if (save(&c.roster) != 0) {
+        if (record() != 0) {
             int e = errno;
-            unlink(c.file);          /* no record means occupied */
             say(SLOG2_ERROR, "%s is inside, but the record cannot be written%s", name, "");
-            return e ? e : EIO;
+            return e;
         }
     } else {
         /* Going out: the person is inside until the record says otherwise. */
@@ -290,7 +383,8 @@ static void format(void)
         PUT(" %s", c.roster.who[i].name);
     }
     PUT("\ncamera  %s\n", c.camera ? word[sb_cam_now(&c.cam, now_ms())] : "none");
-    PUT("driver  %s\n", c.arm_fd == -1 ? "not reached" : "told");
+    PUT("driver  %s\n", c.arm_fd == -1 ? "not reached" : c.refused ? "listens to another keeper" : "told");
+    PUT("record  %s\n", c.unsaved ? "CANNOT BE WRITTEN, arm held" : "written");
     PUT("last    %u %s\n", c.msg_seq, c.msg);
 #undef PUT
     c.text_len = n;
@@ -343,6 +437,9 @@ static int attach(dispatch_t *dpp, const char *path, iofunc_attr_t *attr, mode_t
     ra.nparts_max = 1;
     ra.msg_max_size = 2048;
     iofunc_attr_init(attr, S_IFCHR | mode, NULL, NULL);
+    if (attr == &cam_attr) {
+        attr->gid = SB_AI_GID;
+    }
     int id = secpol_resmgr_attach(NULL, dpp, &ra, path, _FTYPE_ANY, 0, cf, iof, attr, NULL);
     if (id == -1) {
         id = resmgr_attach(dpp, &ra, path, _FTYPE_ANY, 0, cf, iof, attr);
@@ -402,6 +499,13 @@ int main(int argc, char **argv)
         fprintf(stderr, "cell: -U %s: %s\n", run_as, strerror(errno));
         return 1;
     }
+
+    /* Better no keeper than one that cannot write people down. */
+    if (save(&c.roster) != 0) {
+        fprintf(stderr, "cell: cannot write %s: %s\n", c.file, strerror(errno));
+        return 1;
+    }
+    shm_unlink(UNSAVED);
 
     int code = pulse_attach(dpp, MSG_FLAG_ALLOC_PULSE, 0, on_tick, NULL);
     int coid = message_connect(dpp, MSG_FLAG_SIDE_CHANNEL);

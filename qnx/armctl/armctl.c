@@ -80,6 +80,16 @@ static void cycle_goal(const cycle_t *c, float goal[3], float *grip)
     *grip = s[i].closed;
 }
 
+/* Where to begin after a restart. The gripper says whether a block is being
+ * carried; it is then put down at the nearer point. If not, the block lies at
+ * the nearer point, because the empty gripper never crosses between them. */
+static int cycle_start(const cycle_t *c, const sb_joints_t *meas, const float tip[3])
+{
+    float d1 = hypotf(tip[0] - c->x1, tip[1] - c->y1), d2 = hypotf(tip[0] - c->x2, tip[1] - c->y2);
+    int carrying = meas->grip > 0.5f;
+    return d1 <= d2 ? (carrying ? 11 : 0) : (carrying ? 4 : 7);
+}
+
 /* One period of the cycle: move the target along a straight line at constant
  * speed, go to the next step once the arm and the gripper have arrived. */
 static void cycle_step(cycle_t *c, const float tip[3], float *grip)
@@ -258,6 +268,7 @@ int main(int argc, char **argv)
     memcpy(tip_cmd, tip_ref, sizeof(tip_cmd));
     memcpy(hand_raw, tip_ref, sizeof(hand_raw));
     memcpy(tip_meas, tip_ref, sizeof(tip_meas));
+    cyc.step = cycle_start(&cyc, &st.meas, tip_ref);
 
     const double fs = 1e9 / (double)SB_PERIOD_NS;
     sb_lpf3_t lpf;

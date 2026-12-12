@@ -16,12 +16,10 @@ h1 { margin: 0; font-size: clamp(38px, 5.4vw, 76px); line-height: 1; letter-spac
 header p { margin: 8px 0 0; font-size: clamp(18px, 1.9vw, 26px); }
 body.stop header { background: var(--stop); } body.go header { background: var(--go); }
 body.wait header { background: var(--wait); color: var(--ink); }
-#flash { margin-left: auto; text-align: right; font-weight: 700; font-size: 22px; max-width: 22ch; opacity: 0; }
-#flash.on { opacity: 1; }
 
 .locks { display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 16px; padding: 20px 32px 0; }
 .lock { background: var(--card); border: 1px solid var(--line); border-top: 8px solid var(--stop); border-radius: 4px 4px 10px 10px;
-        padding: 16px 18px 18px; min-height: 330px; display: flex; flex-direction: column; min-width: 0; }
+        padding: 16px 18px 18px; min-height: 300px; display: flex; flex-direction: column; min-width: 0; }
 .lock.open { border-top-color: var(--go); } .lock.off { border-top-color: var(--line); }
 .lock h2 { margin: 0; font-size: 22px; } .lock .says { margin: 2px 0 14px; font-size: 19px; font-weight: 650; color: var(--stop); }
 .lock.open .says { color: var(--go); } .lock.off .says { color: var(--dim); }
@@ -36,10 +34,10 @@ body.wait header { background: var(--wait); color: var(--ink); }
 .tag small { display: block; font-size: 13px; font-weight: 600; }
 .tag.unknown { background: var(--stop); color: #fff; }
 
-#view { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: #22282e; display: block; }
-.noview { width: 100%; aspect-ratio: 16 / 9; border-radius: 6px; background: #22282e; color: #c6ced6; display: grid; place-items: center; }
+#view { width: 100%; height: clamp(200px, 27vh, 420px); object-fit: cover; border-radius: 6px; background: #22282e; display: block; }
+.noview { width: 100%; height: clamp(200px, 27vh, 420px); border-radius: 6px; background: #22282e; color: #c6ced6; display: grid; place-items: center; }
 .press { display: grid; place-items: center; flex: 1; }
-.press span { width: 138px; height: 138px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 22px;
+.press span { width: 128px; height: 128px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 22px;
               color: #fff; background: #8b959f; border: 10px solid #dfe3e7; }
 .ready .press span { background: var(--go); } .open .press span { background: var(--go); border-color: #bfe0cf; }
 
@@ -49,7 +47,7 @@ body.wait header { background: var(--wait); color: var(--ink); }
 #log { list-style: none; margin: 0; padding: 0; font-size: 16px; }
 #log li { display: flex; gap: 14px; padding: 5px 0; border-top: 1px solid var(--page); }
 #log time { color: var(--dim); font-variant-numeric: tabular-nums; } #log .bad { color: var(--stop); font-weight: 650; }
-canvas { display: block; width: 100%; height: 210px; }
+canvas { display: block; width: 100%; height: clamp(150px, 21vh, 320px); }
 footer { padding: 0 32px 20px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; color: var(--dim); font-size: 14px; }
 button { font: inherit; font-weight: 650; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 9px 16px; cursor: pointer; }
 button:hover { border-color: var(--ink); } button:focus-visible { outline: 3px solid #2f7de1; outline-offset: 2px; }
@@ -57,7 +55,7 @@ button.estop { background: var(--stop); border-color: var(--stop); color: #fff; 
 footer a { color: inherit; } #facts { margin-left: auto; }
 [hidden] { display: none !important; }
 @media (max-width: 900px) { .locks, .below { grid-template-columns: 1fr; padding-left: 16px; padding-right: 16px; } .lock { min-height: 0; }
-  header { padding: 20px 16px; } header svg { display: none; } footer { padding: 0 16px 20px; } #flash { display: none; } }
+  header { padding: 20px 16px; } header svg { display: none; } footer { padding: 0 16px 20px; } }
 @media (prefers-reduced-motion: no-preference) { header, .lock { transition: background-color .15s, border-color .15s; } }
 </style>
 </head>
@@ -66,7 +64,6 @@ footer a { color: inherit; } #facts { margin-left: auto; }
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
     <rect x="4" y="11" width="16" height="10" rx="2" fill="currentColor" stroke="none"/><path id="shackle" d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
   <div><h1 id="state">Connecting</h1><p id="why">Waiting for the cell.</p></div>
-  <div id="flash"></div>
 </header>
 
 <section class="locks">
@@ -119,7 +116,7 @@ function reason(d) {
 function log(text, bad) {
   const li = document.createElement("li"), t = document.createElement("time"), s = document.createElement("span");
   t.textContent = new Date().toLocaleTimeString([], { hour12: false }); s.textContent = text; if (bad) s.className = "bad";
-  li.append(t, s); $("log").prepend(li); while ($("log").children.length > 7) $("log").lastChild.remove();
+  li.append(t, s); $("log").prepend(li); while ($("log").children.length > 5) $("log").lastChild.remove();
 }
 
 function watch(d) {                      // turn changes into plain sentences
@@ -136,7 +133,7 @@ function watch(d) {                      // turn changes into plain sentences
   if (c.start[1] > p.ctl.start[1]) {
     const who = names(d.cell), why = c.start[2] & PEOPLE ? inside(who) : c.start[2] & CAMERA ? "camera says no" : "something else holds the arm";
     log("START REFUSED: " + why, true);
-    $("flash").textContent = "START REFUSED"; flashUntil = performance.now() + 2500;
+    flashUntil = performance.now() + 2500;
   }
   if (c.start[0] > p.ctl.start[0]) log("Start accepted.");
   if ((c.hold & ESTOP) && !(p.ctl.hold & ESTOP)) log("Stop button.", true);
@@ -148,7 +145,7 @@ function lock(id, open, text, off) { $(id).className = "lock" + (off ? " off" : 
 function show(d) {
   const c = d.ctl, h = c.driver ? c.hold : 255, who = names(d.cell), other = h & ~REARM;
   document.body.className = h === 0 ? "go" : other ? "stop" : "wait";
-  $("state").textContent = h === 0 ? "Working" : other ? "Locked" : "Waiting for start";
+  $("state").textContent = h === 0 ? "Working" : other ? (performance.now() < flashUntil ? "Start refused" : "Locked") : "Waiting for start";
   $("why").textContent = h === 0 ? "Nobody inside. Keep out, or it stops." : other ? reason(d) : "Clear. Somebody outside has to press start.";
   $("shackle").setAttribute("d", h === 0 ? "M8 11V7a4 4 0 0 1 7.6-1.8" : "M8 11V7a4 4 0 0 1 8 0v4");
 
@@ -190,7 +187,6 @@ new EventSource("/events").onmessage = m => { try { last = JSON.parse(m.data); }
 (function frame() {
   if (performance.now() - at > 1500) { document.body.className = ""; $("state").textContent = "No contact"; $("why").textContent = "This screen has lost the cell. Treat it as occupied."; }
   else if (last) { show(last); drawArm(last); }
-  $("flash").classList.toggle("on", performance.now() < flashUntil);
   requestAnimationFrame(frame);
 })();
 (function picture() {                    // the next picture is asked for when this one is in

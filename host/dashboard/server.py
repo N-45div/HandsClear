@@ -13,7 +13,7 @@ then open http://localhost:8080 in a browser on the same machine.
   /me           sign in and out, made for a phone
   /engineering  timing, faults and the arm's path
 
-Port 8081 serves /me and nothing that moves or stops the arm. That is the
+Port 8091 serves /me and nothing that moves or stops the arm. That is the
 port to open to phones on the local network (host/tools/phone_relay.py).
 
 Nothing here decides anything. The list of people, the codes and the holds
@@ -35,7 +35,7 @@ ALLOWED = re.compile(
     r"^(ai [0-8]|unsafe [01]|filter [01]|scale (?:[5-9]|[1-9][0-9]|100)|"
     r"estop|resume|rearm|crash|hang (?:[1-9][0-9]{0,3})|reset)$"
 )
-PEOPLE = re.compile(r"^(?:in|out|claim) [A-Za-z0-9_-]{1,15} [0-9]{4,8}$")
+PEOPLE = re.compile(r"^(?:in|out) [A-Za-z0-9_-]{1,15} [0-9]{4,8}$")
 CAMERA = re.compile(r"^(?:clear|hand|blind) [0-9]{1,18}$")
 NOW = re.compile(rb'"t":([0-9]{1,18})[,}]')
 FRAME_MAX = 400_000
@@ -162,7 +162,7 @@ def main():
     ap.add_argument("--target", default="172.31.1.246", help="QNX target address")
     ap.add_argument("--cmd-port", type=int, default=5006)
     ap.add_argument("--http", default="127.0.0.1:8080", help="address of the screens")
-    ap.add_argument("--phone", default="127.0.0.1:8081", help="address with only the sign-in page")
+    ap.add_argument("--phone", default="127.0.0.1:8091", help="address with only the sign-in page")
     ap.add_argument("--camera-port", type=int, default=5007)
     a = ap.parse_args()
 

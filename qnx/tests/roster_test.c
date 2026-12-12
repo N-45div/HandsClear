@@ -80,6 +80,16 @@ static void bad_input(void)
         CHECK(sb_roster_enter(&r, name, "1234") == SB_R_OK);
     }
     CHECK(sb_roster_enter(&r, "late", "1234") == SB_R_FULL && r.n == SB_ROSTER_MAX);
+
+    /* Records with a good checksum but nonsense inside. */
+    sb_roster_t back;
+    r.n = SB_ROSTER_MAX + 1;
+    sb_roster_seal(&r);
+    CHECK(sb_roster_load(&back, &r, sizeof(r)) == -1 && back.n == 1);
+    r.n = 1;
+    memset(r.who[0].name, 'x', SB_NAME_MAX);
+    sb_roster_seal(&r);
+    CHECK(sb_roster_load(&back, &r, sizeof(r)) == -1 && back.n == 1);
 }
 
 static void unknown_person(void)
@@ -87,10 +97,12 @@ static void unknown_person(void)
     sb_roster_t r = empty();
     CHECK(sb_roster_seen(&r) == 1 && r.n == 1);
     CHECK(sb_roster_seen(&r) == 0 && r.n == 1);
-    CHECK(sb_roster_leave(&r, SB_UNKNOWN, "0000") == SB_R_CODE);
-    CHECK(sb_roster_claim(&r, "maya", "1234") == SB_R_OK && r.n == 1);
-    CHECK(sb_roster_claim(&r, "ravi", "1234") == SB_R_NOT_IN);
-    CHECK(sb_roster_leave(&r, "maya", "1234") == SB_R_OK && r.n == 0);
+    /* Nobody can talk "unknown" off the list: not by leaving, not by coming. */
+    CHECK(sb_roster_leave(&r, SB_UNKNOWN, "0000") == SB_R_CODE && r.n == 1);
+    CHECK(sb_roster_enter(&r, "maya", "1234") == SB_R_OK && r.n == 2);
+    CHECK(sb_roster_leave(&r, "maya", "1234") == SB_R_OK && r.n == 1);
+    CHECK(!strcmp(r.who[0].name, SB_UNKNOWN));
+    CHECK(sb_roster_override(&r, SB_UNKNOWN) == SB_R_OK && r.n == 0);
 
     /* Somebody on the list already: the hand is taken to be theirs. */
     sb_roster_enter(&r, "maya", "1234");
@@ -122,10 +134,15 @@ static void camera(void)
     CHECK(!sb_cam_person(&c, 2010));
     CHECK(sb_cam_report(&c, "hand 2200", 2210) == 0 && !sb_cam_person(&c, 2210));
     CHECK(sb_cam_report(&c, "hand 2300", 2310) == 0 && sb_cam_person(&c, 2310));
+    /* One picture without it changes nothing; gone for longer does. */
     CHECK(sb_cam_report(&c, "clear 2400", 2410) == 0 && !sb_cam_person(&c, 2410));
-    CHECK(sb_cam_report(&c, "hand 2500", 2510) == 0 && !sb_cam_person(&c, 2510));
-    /* Silence in between starts the count again. */
+    CHECK(sb_cam_report(&c, "hand 2500", 2510) == 0 && sb_cam_person(&c, 2510));
     CHECK(sb_cam_report(&c, "hand 4000", 4010) == 0 && !sb_cam_person(&c, 4010));
+
+    /* Two reports with one stamp: the veto wins, whichever came first. */
+    CHECK(sb_cam_report(&c, "clear 6000", 6010) == 0);
+    CHECK(sb_cam_report(&c, "hand 6000", 6020) == 0 && sb_cam_now(&c, 6020) == SB_CAM_HAND);
+    CHECK(sb_cam_report(&c, "clear 6000", 6030) == -1 && sb_cam_now(&c, 6030) == SB_CAM_HAND);
 }
 
 int main(void)

@@ -138,24 +138,6 @@ int sb_roster_enter(sb_roster_t *r, const char *name, const char *code)
     return SB_R_OK;
 }
 
-int sb_roster_claim(sb_roster_t *r, const char *name, const char *code)
-{
-    int i = find(r, SB_UNKNOWN);
-    if (!name_ok(name) || !code_ok(code) || !strcmp(name, SB_UNKNOWN)) {
-        return SB_R_FORMAT;
-    }
-    if (i < 0) {
-        return SB_R_NOT_IN;
-    }
-    /* Somebody already on the list cannot also be the unknown person. */
-    if (find(r, name) >= 0) {
-        return SB_R_ALREADY;
-    }
-    set(&r->who[i], name, code);
-    r->seq++;
-    return SB_R_OK;
-}
-
 int sb_roster_leave(sb_roster_t *r, const char *name, const char *code)
 {
     if (!name_ok(name) || !code_ok(code)) {
@@ -212,17 +194,19 @@ int sb_cam_report(sb_cam_t *c, const char *line, uint64_t now_ms)
         if (!digits || (*p && *p != '\n') || (*p == '\n' && p[1])) {
             break;
         }
-        /* From the future, too old, or not newer than the last one. */
-        if (t > now_ms || now_ms - t > SB_CAM_FRESH_MS || t <= c->stamp_ms) {
+        /* From the future, too old, or older than the last one. Two pictures
+         * may share a stamp: then a veto still counts, a "clear" does not. */
+        if (t > now_ms || now_ms - t > SB_CAM_FRESH_MS || t < c->stamp_ms ||
+            (t == c->stamp_ms && words[i].said == SB_CAM_CLEAR)) {
             break;
         }
-        int gap = sb_cam_now(c, now_ms) == SB_CAM_SILENT;
         c->said = words[i].said;
         c->stamp_ms = t;
-        if (c->said != SB_CAM_HAND) {
-            c->hand_since_ms = 0;
-        } else if (!c->hand_since_ms || gap) {
-            c->hand_since_ms = t;
+        if (c->said == SB_CAM_HAND) {
+            if (!c->hand_since_ms || t - c->hand_last_ms > SB_CAM_GONE_MS) {
+                c->hand_since_ms = t;
+            }
+            c->hand_last_ms = t;
         }
         return 0;
     }
@@ -240,6 +224,6 @@ int sb_cam_now(const sb_cam_t *c, uint64_t now_ms)
 
 int sb_cam_person(const sb_cam_t *c, uint64_t now_ms)
 {
-    return sb_cam_now(c, now_ms) == SB_CAM_HAND && c->hand_since_ms &&
-           c->stamp_ms - c->hand_since_ms >= SB_CAM_HAND_MS;
+    return sb_cam_now(c, now_ms) == SB_CAM_HAND &&
+           c->hand_last_ms - c->hand_since_ms >= SB_CAM_HAND_MS;
 }

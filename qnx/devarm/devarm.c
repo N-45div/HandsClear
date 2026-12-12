@@ -8,6 +8,7 @@
  *   DCMD_SB_RELEASE   remove a hold reason
  *   DCMD_SB_ALIVE     monitor check-in, returns current hold reasons
  *   DCMD_SB_CELL      the cell keeper says what holds the arm: people, camera
+ *                     (only on its own path, /dev/surgarm-cell)
  * write() accepts "stop" or, for the simulator, "rearm"
  * and read() returns the state as text, so on the target
  *   cat /dev/surgarm
@@ -606,6 +607,8 @@ static void advance(uint64_t now, const sb_joints_t *cmd)
 
 /* ---------------- devctl handling ---------------- */
 
+static iofunc_attr_t cell_attr;   /* /dev/surgarm-cell, see SB_ARM_CELL_PATH */
+
 static int cmd_is_valid(const sb_joints_t *c)
 {
     for (int i = 0; i < SB_NJ; i++) {
@@ -699,6 +702,12 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
     uint64_t now = sb_now_ns();
 
     sb_arm_state_t st;
+
+    /* The two paths share nothing: the cell keeper cannot move or release the
+     * arm, and nobody on the arm's path can speak for the cell. */
+    if ((ocb->attr == &cell_attr) != (dcmd == DCMD_SB_CELL)) {
+        return EPERM;
+    }
 
     switch (dcmd) {
     case DCMD_SB_XCHG: {
@@ -875,7 +884,9 @@ static void status_format(void)
     } else {
         PUT("cell keeper  none\n");
     }
-    PUT("start button %u accepted, %u refused\n", g.starts, g.refused);
+    PUT("start button %u accepted, %u refused%s%s\n", g.starts, g.refused,
+        g.refused_hold & SB_HOLD_PEOPLE ? ", last time: somebody inside" : "",
+        g.refused_hold & SB_HOLD_CAMERA ? ", last time: camera" : "");
     PUT("joints deg   base %.1f  shoulder %.1f  elbow %.1f  grip %.2f\n",
         RAD2DEG(g.meas.q[0]), RAD2DEG(g.meas.q[1]), RAD2DEG(g.meas.q[2]), g.meas.grip);
     PUT("command deg  base %.1f  shoulder %.1f  elbow %.1f  grip %.2f\n",
@@ -909,7 +920,7 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, iofunc_ocb_t *ocb)
     if (status != EOK) {
         return status;
     }
-    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE) {
+    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE || ocb->attr == &cell_attr) {
         return ENOSYS;
     }
     /* A fresh snapshot at the start of each pass over the "file"; the rest
@@ -944,7 +955,7 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, iofunc_ocb_t *ocb)
     if (status != EOK) {
         return status;
     }
-    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE) {
+    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE || ocb->attr == &cell_attr) {
         return ENOSYS;
     }
     char buf[6];
@@ -1113,8 +1124,17 @@ int main(int argc, char **argv)
         id = resmgr_attach(dpp, &rattr, SB_ARM_PATH, _FTYPE_ANY, 0,
                            &connect_funcs, &io_funcs, &attr);
     }
+    if (id != -1) {
+        iofunc_attr_init(&cell_attr, S_IFCHR | 0200, NULL, NULL);
+        id = secpol_resmgr_attach(NULL, dpp, &rattr, SB_ARM_CELL_PATH, _FTYPE_ANY, 0,
+                                  &connect_funcs, &io_funcs, &cell_attr, NULL);
+        if (id == -1) {
+            id = resmgr_attach(dpp, &rattr, SB_ARM_CELL_PATH, _FTYPE_ANY, 0,
+                               &connect_funcs, &io_funcs, &cell_attr);
+        }
+    }
     if (id == -1) {
-        perror("resmgr_attach " SB_ARM_PATH);
+        perror("resmgr_attach");
         return 1;
     }
 

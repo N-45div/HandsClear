@@ -46,10 +46,9 @@ int  sb_roster_load(sb_roster_t *r, const void *buf, size_t len);
 void sb_roster_seal(sb_roster_t *r);
 
 int  sb_roster_enter(sb_roster_t *r, const char *name, const char *code);
-/* "The unknown person was me": replaces SB_UNKNOWN by a name with a code. */
-int  sb_roster_claim(sb_roster_t *r, const char *name, const char *code);
 int  sb_roster_leave(sb_roster_t *r, const char *name, const char *code);
-/* A supervisor removes somebody without their code. The caller checks who asks. */
+/* A supervisor who has looked removes somebody without their code. This is the
+ * only way SB_UNKNOWN ever leaves. The caller checks who asks. */
 int  sb_roster_override(sb_roster_t *r, const char *name);
 /* The camera saw a hand and nobody is signed in. Returns 1 if that added
  * SB_UNKNOWN, 0 if somebody was on the list already. */
@@ -59,7 +58,8 @@ int  sb_roster_seen(sb_roster_t *r);
 enum { SB_CAM_SILENT = 0, SB_CAM_CLEAR, SB_CAM_HAND, SB_CAM_BLIND };
 
 #define SB_CAM_FRESH_MS  500   /* older than this is silence */
-#define SB_CAM_HAND_MS   300   /* a hand seen this long is a person */
+#define SB_CAM_HAND_MS   300   /* a hand seen over this long is a person */
+#define SB_CAM_GONE_MS   500   /* ... unless it was out of view for this long between */
 
 /* Every report carries the target's own clock as the detector last received
  * it BEFORE taking the picture. So the age of a picture is measured with one
@@ -67,7 +67,8 @@ enum { SB_CAM_SILENT = 0, SB_CAM_CLEAR, SB_CAM_HAND, SB_CAM_BLIND };
 typedef struct {
     int      said;
     uint64_t stamp_ms;
-    uint64_t hand_since_ms;    /* 0 = no hand in the last report */
+    uint64_t hand_since_ms;    /* 0 = no hand lately */
+    uint64_t hand_last_ms;
     uint32_t rejected;
 } sb_cam_t;
 
@@ -75,7 +76,8 @@ typedef struct {
 int  sb_cam_report(sb_cam_t *c, const char *line, uint64_t now_ms);
 /* What to believe now: SB_CAM_SILENT unless the last report is fresh. */
 int  sb_cam_now(const sb_cam_t *c, uint64_t now_ms);
-/* 1 once a hand has been in view for SB_CAM_HAND_MS without a break. */
+/* 1 once a hand has been in view for SB_CAM_HAND_MS. Single pictures in which
+ * the detector missed it do not start the count again. */
 int  sb_cam_person(const sb_cam_t *c, uint64_t now_ms);
 
 #endif /* SB_ROSTER_H */

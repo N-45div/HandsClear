@@ -35,9 +35,9 @@ button:focus-visible, input:focus-visible { outline: 3px solid #2f7de1; outline-
     <label>Your name<input id="name" autocomplete="off" autocapitalize="none" maxlength="15" pattern="[A-Za-z0-9_\-]+" required></label>
     <label>Your code (4 to 8 digits)<input id="code" type="password" inputmode="numeric" autocomplete="off" maxlength="8" pattern="[0-9]{4,8}" required></label>
     <button type="submit" value="in" id="in">I'm going in</button>
-    <button type="submit" value="claim" id="claim" hidden>The unknown person is me</button>
     <button type="submit" value="out" class="out">I'm out</button>
   </form>
+  <p class="hint" id="supervisor" hidden><b>Somebody unknown may be inside.</b> A supervisor has to go and look, and clear it at the controller.</p>
   <p id="answer" aria-live="polite"></p>
   <p class="hint">Pick a code when you go in. Only that code takes you off the list, so don't share it.</p>
 </main>
@@ -67,7 +67,7 @@ new EventSource("/events").onmessage = m => {
   box.textContent = who.length ? who.join(", ") + (who.length > 1 ? " are inside" : " is inside") : "Nobody is inside";
   small.textContent = who.length ? "The arm cannot start." : "Sign in before you go in.";
   box.append(small);
-  $("claim").hidden = !who.includes("unknown"); $("in").hidden = !$("claim").hidden;
+  $("supervisor").hidden = !who.includes("unknown");
   const [n, ...msg] = c.last.split(" ");
   if (seq !== null && n !== seq) $("answer").textContent = msg.join(" ");
   seq = n;

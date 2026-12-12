@@ -31,6 +31,9 @@
 #define SB_SHM_NAME     "/surgbot-v4"
 #define SB_SAFETY_NAME  "surgbot_safety"
 #define SB_ARM_PATH     "/dev/surgarm"
+/* The cell keeper's own way into the driver. Nobody else may open it, and
+ * nothing but DCMD_SB_CELL works on it. */
+#define SB_ARM_CELL_PATH "/dev/surgarm-cell"
 #define SB_CELL_PATH    "/dev/cell"
 #define SB_CELL_CAM_PATH "/dev/cell-camera"
 
@@ -45,6 +48,9 @@
 /* ---- timing ---- */
 #define SB_PERIOD_NS        1000000ull   /* 1 kHz control loop */
 #define SB_WIN_CYCLES       10           /* one dashboard sample per 10 ms */
+
+/* Group that may write camera reports (the AI's). */
+#define SB_AI_GID           203
 
 /* ---- arm ---- */
 #define SB_NJ 3   /* base yaw, shoulder pitch, elbow pitch (+ gripper below) */
@@ -105,6 +111,7 @@ typedef union {
 #define DCMD_SB_HOLD      __DIOT (_DCMD_MISC, 0x53, uint32_t)
 #define DCMD_SB_RELEASE   __DIOT (_DCMD_MISC, 0x54, uint32_t)
 #define DCMD_SB_ALIVE     __DIOF (_DCMD_MISC, 0x55, uint32_t)
+/* only on SB_ARM_CELL_PATH */
 #define DCMD_SB_CELL      __DIOT (_DCMD_MISC, 0x56, uint32_t)   /* cell keeper: its holds now */
 
 /* Without a DCMD_SB_CELL for this long the driver sets SB_HOLD_CELL itself. */

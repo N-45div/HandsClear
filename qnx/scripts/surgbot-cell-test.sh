@@ -44,7 +44,8 @@ settle()
 cell()     { echo "$*" >/dev/cell; } 2>/dev/null
 inside()   { [ "$(head -1 /dev/cell)" = "inside  $1" ]; }
 start()    { echo rearm >/dev/surgarm; } 2>/dev/null
-no_start() { ! start && sample && [ $((mask & 8)) = 8 ]; }
+# Refused, still held, and because of the people (or the bits in $1).
+no_start() { ! start && sample && [ $((mask & 8)) = 8 ] && "$A" refused "${1:-16}"; }
 no()       { ! "$@"; }
 moves()    { sample; a=$pose; sleep 0.4; sample && [ "$mask" = 0 ] && [ "$a" != "$pose" ]; }
 still()    { sample; [ "$pose" = "$frozen" ]; }
@@ -63,7 +64,10 @@ stack
 check "no record: unknown is inside"               inside "1 unknown"
 check "held for people and start button"           settle $((PEOPLE + REARM))
 check "start is refused"                           no_start
-check "nobody can sign unknown out"                no cell out unknown 0000
+no cell out unknown 0000
+check "nobody can sign unknown out"                inside "1 unknown"
+cell in tom 0000; cell out tom 0000
+check "nor by coming and going"                    inside "1 unknown"
 check "root overrides"                             cell override unknown
 check "clear, and it still waits for start"        settle $REARM
 check "start: the arm works by itself"             go
@@ -73,7 +77,12 @@ check "maya signs in"                              cell in maya 2468
 check "the arm stops"                              settle $((PEOPLE + REARM))
 sample; frozen=$pose
 check "start is refused"                           no_start
-check "wrong code does not let her out"            no cell out maya 1111
+cell out maya 1111
+check "wrong code does not let her out"            inside "1 maya"
+# Another person's right code in between must not reset the count.
+cell in tom 0000; cell out maya 1112; cell out tom 0000; cell out maya 1113
+cell out maya 2468
+check "after 3 wrong codes even the right one waits" inside "1 maya"
 
 die armctl
 check "controller killed: still inside, held"      settle $((PEOPLE + REARM))
@@ -115,10 +124,75 @@ bg $B/cell -N -f $R
 check "keeper back: clear, waits for start"        settle $REARM
 check "start: it works again"                      go
 
+echo "== keeper hangs: alive, but silent"
+slay -Q -f -s SIGSTOP cell
+check "the arm stops"                              settle $((CELL + REARM))
+slay -Q -f -s SIGCONT cell
+check "keeper back: clear, waits for start"        settle $REARM
+check "start: it works again"                      go
+
+echo "== the record cannot be written"
+mkdir $R.new
+no cell in ravi 1357
+check "ravi is told it went wrong, and is inside"  inside "1 ravi"
+check "held"                                       settle $((PEOPLE + REARM))
+cell out ravi 1357
+check "he cannot leave what is not written down"   inside "1 ravi"
+rmdir $R.new
+sleep 1.5
+die cell; gone /dev/cell
+$B/cell -N -f /data/surgbot/no-such-dir/roster 2>/dev/null
+check "a keeper that cannot write does not start"  no test -e /dev/cell
+bg $B/cell -N -f $R; sleep 0.5
+check "disk back: written after all"               inside "1 ravi"
+mkdir $R.new
+cell out ravi 1357; cell in lena 8642
+die cell; gone /dev/cell; rmdir $R.new
+bg $B/cell -N -f $R; sleep 0.5
+check "killed before it could write: unknown"      inside "1 unknown"
+cell override unknown
+
+echo "== carrying a block when the controller dies"
+check "start"                                      go
+i=0
+while sample && [ "${pose##* }" != 1 ] && [ $i -lt 400 ]; do sleep 0.02; i=$((i + 1)); done
+sleep 1
+die armctl
+check "held, new controller"                       settle $REARM
+start; i=0; open=0
+while [ $i -lt 25 ]; do sample; case "${pose##* }" in 1|0.99*) ;; *) open=1 ;; esac; sleep 0.02; i=$((i + 1)); done
+check "it does not let go of the block"            [ $open = 0 ]
+
+echo "== camera"
+die cell; gone /dev/cell
+bg $B/cell -f $R
+CAMERA=32
+check "fitted but silent: held"                    settle $((CAMERA + REARM))
+check "  start is refused"                         no_start $CAMERA
+"$A" cam clear 1500 & feed=$!
+sleep 0.5
+check "clear: only its own veto goes"              settle $REARM
+check "  start: the arm works"                     start
+wait $feed
+check "silent again: held"                         settle $((CAMERA + REARM))
+check "nobody on the list"                         inside "0"
+"$A" cam blind 600
+check "blind puts nobody on the list"              inside "0"
+"$A" cam hand 600
+check "a hand: somebody unknown is inside"         inside "1 unknown"
+"$A" cam clear 2500 & feed=$!
+sleep 0.5
+check "clear takes nobody off"                     settle $((PEOPLE + REARM))
+check "  start is refused"                         no_start
+wait $feed
+die cell; gone /dev/cell
+bg $B/cell -N -f $R; sleep 0.5
+cell override unknown
+
 echo "== damaged record"
 cell in ravi 1357
 die cell; gone /dev/cell
-echo garbage >$R
+dd if=/dev/zero of=$R bs=1 count=1 seek=17 conv=notrunc 2>/dev/null
 bg $B/cell -N -f $R; sleep 0.5
 check "unknown is inside"                          inside "1 unknown"
 check "start is refused"                           no_start

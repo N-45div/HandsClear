@@ -67,7 +67,7 @@ $(OUT)/cell: cell/cell.c $(COMMON) $(ROSTER) common/roster.h $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ cell/cell.c $(COMMON) $(ROSTER) $(LDLIBS) $(COMMON_LIBS) -lsecpol
 
 $(OUT)/vision: vision/vision.c $(COMMON) $(HDRS) | $(OUT)
-	$(QCC) $(CFLAGS) -o $@ vision/vision.c $(COMMON) $(LDLIBS) $(COMMON_LIBS) -lsocket
+	$(QCC) $(CFLAGS) -o $@ vision/vision.c $(COMMON) $(LDLIBS) $(COMMON_LIBS) -lsocket -lsecpol
 
 $(OUT)/roster_test: tests/roster_test.c $(ROSTER) common/roster.h | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ tests/roster_test.c $(ROSTER)

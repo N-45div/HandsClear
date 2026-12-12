@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -31,7 +32,7 @@ static int put(const char *s, size_t n)
 int main(int argc, char **argv)
 {
     sb_arm_state_t st;
-    CHECK(argc == 2);
+    CHECK(argc >= 2);
     fd = open(SB_ARM_PATH, O_RDWR);
     CHECK(fd != -1 && state(&st) == EOK);
 
@@ -43,6 +44,24 @@ int main(int argc, char **argv)
         CHECK(state(&st) == EOK && (st.hold & SB_HOLD_REARM));
         puts("serial refusals passed");
         return 0;
+    }
+
+    /* "cam WORD MS": report like the camera AI, 20 times a second. */
+    if (!strcmp(argv[1], "cam") && argc == 4) {
+        int cam = open(SB_CELL_CAM_PATH, O_WRONLY);
+        CHECK(cam >= 0);
+        for (int ms = atoi(argv[3]); ms > 0; ms -= 50) {
+            char line[48];
+            int n = snprintf(line, sizeof(line), "%s %llu", argv[2],
+                             (unsigned long long)(sb_now_ns() / 1000000ull));
+            CHECK(write(cam, line, (size_t)n) == n);
+            usleep(50000);
+        }
+        return 0;
+    }
+    /* "refused BITS": was the last refused start refused for this reason? */
+    if (!strcmp(argv[1], "refused") && argc == 3) {
+        return !(st.refused && (st.refused_hold & (uint32_t)atoi(argv[2])));
     }
 
     CHECK(st.backend == SB_BACKEND_SIM);
@@ -90,11 +109,21 @@ int main(int argc, char **argv)
     CHECK(other >= 0 && devctl(other, DCMD_SB_ALIVE, &mask, sizeof(mask), NULL) == EBUSY);
     CHECK(devctl(other, DCMD_SB_RELEASE, &safety, sizeof(safety), NULL) == EPERM);
     CHECK(ctl(DCMD_SB_RELEASE, SB_HOLD_CELL) == EINVAL);
-    CHECK(devctl(fd, DCMD_SB_CELL, &stop, sizeof(stop), NULL) == EINVAL);
-    CHECK(devctl(fd, DCMD_SB_CELL, &all, sizeof(all), NULL) == EOK);
-    CHECK(devctl(other, DCMD_SB_CELL, &none, sizeof(none), NULL) == EBUSY);
+
+    /* Only the keeper's own path speaks for the cell, and it does only that. */
+    int keeper = open(SB_ARM_CELL_PATH, O_WRONLY), second = open(SB_ARM_CELL_PATH, O_WRONLY);
+    CHECK(keeper >= 0 && second >= 0);
+    CHECK(devctl(fd, DCMD_SB_CELL, &none, sizeof(none), NULL) == EPERM);
+    CHECK(devctl(keeper, DCMD_SB_HOLD, &stop, sizeof(stop), NULL) == EPERM);
+    CHECK(devctl(keeper, DCMD_SB_RELEASE, &safety, sizeof(safety), NULL) == EPERM);
+    CHECK(devctl(keeper, DCMD_SB_ALIVE, &mask, sizeof(mask), NULL) == EPERM);
+    CHECK(devctl(keeper, DCMD_SB_XCHG, &x, sizeof(x), NULL) == EPERM);
+    CHECK(write(keeper, "rearm", 5) == -1);
+    CHECK(devctl(keeper, DCMD_SB_CELL, &stop, sizeof(stop), NULL) == EINVAL);
+    CHECK(devctl(keeper, DCMD_SB_CELL, &all, sizeof(all), NULL) == EOK);
+    CHECK(devctl(second, DCMD_SB_CELL, &none, sizeof(none), NULL) == EBUSY);
     CHECK(state(&st) == EOK && st.hold == boot);
-    CHECK(devctl(fd, DCMD_SB_CELL, &none, sizeof(none), NULL) == EOK);
+    CHECK(devctl(keeper, DCMD_SB_CELL, &none, sizeof(none), NULL) == EOK);
     CHECK(state(&st) == EOK && st.hold == (SB_HOLD_SAFETY | SB_HOLD_REARM));
     close(other);
     CHECK(ctl(DCMD_SB_RELEASE, SB_HOLD_SAFETY) == EOK);
