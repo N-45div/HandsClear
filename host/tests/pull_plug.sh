@@ -41,12 +41,17 @@ say "in maya 2468"
 expect "maya goes in" "1 maya"
 on_qnx 'slay -Q -s KILL cell; sleep 2'
 expect "keeper killed, restarted by SLM" "1 maya"
+list=maya
 for n in 1 2 3; do
+    # One more person, and the plug goes the moment the keeper has answered.
+    on_qnx "echo in p$n 1357 >/dev/cell" || { echo "FAIL  sign-in refused"; bad=1; }
     plug
-    expect "plug pulled, time $n" "1 maya"
+    list="$list p$n"
+    expect "plug pulled right after sign-in $n" "$((n + 1)) $list"
     hold=$(on_qnx 'on -T telemetry_t cat /dev/surgarm' | grep '^hold')
     case "$hold" in *PEOPLE*REARM*) echo "ok      arm held: $hold" ;; *) echo "FAIL    $hold"; bad=1 ;; esac
 done
+for n in 1 2 3; do say "out p$n 1357"; done
 say "out maya 1111"
 expect "wrong code" "1 maya"
 say "out maya 2468"

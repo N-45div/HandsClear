@@ -59,14 +59,17 @@ enum { SB_CAM_SILENT = 0, SB_CAM_CLEAR, SB_CAM_HAND, SB_CAM_BLIND };
 
 #define SB_CAM_FRESH_MS  500   /* older than this is silence */
 #define SB_CAM_HAND_MS   300   /* a hand seen over this long is a person */
+#define SB_CAM_VETO_MS   400   /* no "clear" is believed this soon after a veto */
 #define SB_CAM_GONE_MS   500   /* ... unless it was out of view for this long between */
 
 /* Every report carries the target's own clock as the detector last received
  * it BEFORE taking the picture. So the age of a picture is measured with one
  * clock, and an old, repeated or replayed report is simply stale. */
 typedef struct {
-    int      said;
-    uint64_t stamp_ms;
+    uint64_t clear_ms;         /* stamp of the newest "clear" */
+    uint64_t veto_ms;          /* stamp of the newest "hand" or "blind" */
+    uint64_t veto_at_ms;       /* when that one arrived */
+    int      veto;             /* which of the two it was */
     uint64_t hand_since_ms;    /* 0 = no hand lately */
     uint64_t hand_last_ms;
     uint32_t rejected;

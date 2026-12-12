@@ -90,6 +90,11 @@ static void bad_input(void)
     memset(r.who[0].name, 'x', SB_NAME_MAX);
     sb_roster_seal(&r);
     CHECK(sb_roster_load(&back, &r, sizeof(r)) == -1 && back.n == 1);
+    sb_roster_t nocode = empty();
+    sb_roster_enter(&nocode, "maya", "1234");
+    nocode.who[0].code[0] = 0;
+    sb_roster_seal(&nocode);
+    CHECK(sb_roster_load(&back, &nocode, sizeof(nocode)) == -1 && back.n == 1);
 }
 
 static void unknown_person(void)
@@ -134,15 +139,33 @@ static void camera(void)
     CHECK(!sb_cam_person(&c, 2010));
     CHECK(sb_cam_report(&c, "hand 2200", 2210) == 0 && !sb_cam_person(&c, 2210));
     CHECK(sb_cam_report(&c, "hand 2300", 2310) == 0 && sb_cam_person(&c, 2310));
+    /* A "clear" right after it is not believed yet, then it is. */
+    CHECK(sb_cam_report(&c, "clear 2400", 2410) == 0 && sb_cam_now(&c, 2410) == SB_CAM_HAND);
+    CHECK(sb_cam_report(&c, "clear 2720", 2730) == 0 && sb_cam_now(&c, 2730) == SB_CAM_CLEAR);
+    CHECK(!sb_cam_person(&c, 2730));
     /* One picture without it changes nothing; gone for longer does. */
-    CHECK(sb_cam_report(&c, "clear 2400", 2410) == 0 && !sb_cam_person(&c, 2410));
-    CHECK(sb_cam_report(&c, "hand 2500", 2510) == 0 && sb_cam_person(&c, 2510));
+    CHECK(sb_cam_report(&c, "hand 2740", 2750) == 0 && sb_cam_person(&c, 2750));
     CHECK(sb_cam_report(&c, "hand 4000", 4010) == 0 && !sb_cam_person(&c, 4010));
+    /* Nothing more from the camera: silence, never the last good word. */
+    CHECK(sb_cam_now(&c, 4600) == SB_CAM_SILENT);
 
-    /* Two reports with one stamp: the veto wins, whichever came first. */
-    CHECK(sb_cam_report(&c, "clear 6000", 6010) == 0);
-    CHECK(sb_cam_report(&c, "hand 6000", 6020) == 0 && sb_cam_now(&c, 6020) == SB_CAM_HAND);
-    CHECK(sb_cam_report(&c, "clear 6000", 6030) == -1 && sb_cam_now(&c, 6030) == SB_CAM_HAND);
+    /* A faster second sender says "clear" all the time. The hand still wins. */
+    sb_cam_t two = { 0 };
+    int clear = 0, person = 0;
+    for (uint64_t t = 10000; t < 15000; t += 10) {
+        char line[32];
+        snprintf(line, sizeof(line), "clear %llu", (unsigned long long)(t - 5));
+        sb_cam_report(&two, line, t);
+        if (t % 200 == 0) {
+            snprintf(line, sizeof(line), "hand %llu", (unsigned long long)(t - 150));
+            CHECK(sb_cam_report(&two, line, t) == 0);
+        }
+        if (t >= 10000) {
+            clear += sb_cam_now(&two, t) == SB_CAM_CLEAR;
+            person |= sb_cam_person(&two, t);
+        }
+    }
+    CHECK(clear == 0 && person);
 }
 
 int main(void)

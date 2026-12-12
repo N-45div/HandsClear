@@ -194,19 +194,29 @@ int sb_cam_report(sb_cam_t *c, const char *line, uint64_t now_ms)
         if (!digits || (*p && *p != '\n') || (*p == '\n' && p[1])) {
             break;
         }
-        /* From the future, too old, or older than the last one. Two pictures
-         * may share a stamp: then a veto still counts, a "clear" does not. */
-        if (t > now_ms || now_ms - t > SB_CAM_FRESH_MS || t < c->stamp_ms ||
-            (t == c->stamp_ms && words[i].said == SB_CAM_CLEAR)) {
+        /* From the future or too old. A "clear" must also be newer than the
+         * last one. A veto need not: a second, faster sender of "clear" must
+         * not be able to drown the camera that sees the hand. */
+        if (t > now_ms || now_ms - t > SB_CAM_FRESH_MS ||
+            (words[i].said == SB_CAM_CLEAR && t <= c->clear_ms)) {
             break;
         }
-        c->said = words[i].said;
-        c->stamp_ms = t;
-        if (c->said == SB_CAM_HAND) {
-            if (!c->hand_since_ms || t - c->hand_last_ms > SB_CAM_GONE_MS) {
-                c->hand_since_ms = t;
+        if (words[i].said == SB_CAM_CLEAR) {
+            c->clear_ms = t;
+            return 0;
+        }
+        c->veto = words[i].said;
+        c->veto_at_ms = now_ms;
+        if (t > c->veto_ms) {
+            c->veto_ms = t;
+        }
+        if (c->veto == SB_CAM_HAND) {
+            if (!c->hand_since_ms || (t > c->hand_last_ms && t - c->hand_last_ms > SB_CAM_GONE_MS)) {
+                c->hand_since_ms = c->hand_last_ms = t;
             }
-            c->hand_last_ms = t;
+            if (t > c->hand_last_ms) {
+                c->hand_last_ms = t;
+            }
         }
         return 0;
     }
@@ -216,10 +226,14 @@ int sb_cam_report(sb_cam_t *c, const char *line, uint64_t now_ms)
 
 int sb_cam_now(const sb_cam_t *c, uint64_t now_ms)
 {
-    if (c->said == SB_CAM_SILENT || now_ms - c->stamp_ms > SB_CAM_FRESH_MS) {
+    uint64_t newest = c->clear_ms > c->veto_ms ? c->clear_ms : c->veto_ms;
+    if (c->veto && now_ms - c->veto_at_ms <= SB_CAM_VETO_MS) {
+        return c->veto;
+    }
+    if (!newest || now_ms - newest > SB_CAM_FRESH_MS) {
         return SB_CAM_SILENT;
     }
-    return c->said;
+    return c->clear_ms > c->veto_ms ? SB_CAM_CLEAR : c->veto;
 }
 
 int sb_cam_person(const sb_cam_t *c, uint64_t now_ms)

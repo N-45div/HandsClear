@@ -77,7 +77,7 @@ running safetymon safetymon_t 201
 running armctl    armctl_t    201
 running telemetry telemetry_t 201
 running cell      cell_t      204
-running vision    vision_t    203
+running vision    vision_t    205
 running aiload    aiload_t    203
 
 # The driver's own status text, read under a type that may talk to it.
@@ -100,7 +100,7 @@ granted devarm_t    "devarm_t attaches $ARM (behind the real driver)" attach $AR
 granted aiload_t    "aiload_t opens the shared memory $SHM"       shm    $SHM
 granted cell_t:204  "the cell keeper opens its own way in, $KEEP" open-w $KEEP
 granted telemetry_t:201 "telemetry passes sign-ins to $DOOR"      open-w $DOOR
-granted vision_t:203 "the camera AI writes reports to $CAM"       open-w $CAM
+granted vision_t:205 "the camera AI writes reports to $CAM"       open-w $CAM
 granted vision_t    "vision_t opens a UDP socket"                 socket udp
 granted self        "root, the supervisor here, opens $DOOR"      open-w $DOOR
 granted telemetry_t "telemetry_t opens a UDP socket"              socket udp
@@ -119,8 +119,9 @@ for t in aiload_t vision_t; do
 done
 refused aiload_t "aiload_t opens a UDP socket"       socket udp
 refused aiload_t "aiload_t opens $DOOR"              open-w $DOOR
-refused vision_t:203 "the camera AI opens the list of people, $DOOR, for writing" open-w $DOOR
-refused vision_t:203 "the camera AI opens it for reading" open-r $DOOR
+refused vision_t:205 "the camera AI opens the list of people, $DOOR, for writing" open-w $DOOR
+refused vision_t:205 "the camera AI opens it for reading" open-r $DOOR
+refused vision_t:205 "the camera AI opens the controller's shared memory $SHM" shm $SHM
 refused vision_t "vision_t attaches $CAM itself"     attach $CAM
 
 echo

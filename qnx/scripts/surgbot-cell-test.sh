@@ -180,7 +180,7 @@ check "nobody on the list"                         inside "0"
 check "blind puts nobody on the list"              inside "0"
 "$A" cam hand 600
 check "a hand: somebody unknown is inside"         inside "1 unknown"
-"$A" cam clear 2500 & feed=$!
+"$A" cam clear 3000 & feed=$!
 sleep 0.5
 check "clear takes nobody off"                     settle $((PEOPLE + REARM))
 check "  start is refused"                         no_start

@@ -68,18 +68,18 @@ allow telemetry_t self:ability { nonroot channel_connect:cell_t };
 
 # --- cell keeper ----------------------------------------------------------
 # /dev/cell: the control group (telemetry) may ask, nobody else but root, who
-# is the supervisor at this machine. /dev/cell-camera: the AI group may write.
+# is the supervisor at this machine. /dev/cell-camera: the vision group may write.
 allow_attach cell_t /dev/cell;
 allow_attach cell_t /dev/cell-camera;
 mount_point 204:201 rw-rw---- /dev/cell;
-mount_point 204:203 -w--w---- /dev/cell-camera;
+mount_point 204:205 -w--w---- /dev/cell-camera;
 allow cell_t self:ability { nonroot pathspace public_channel priority:0-70 };
 # The disk, for the record of who is inside. Its directory (/data/cell) belongs
 # to user 204 alone, so no other program of ours can change the record.
 allow cell_t self:ability { nonroot channel_connect:devb_t };
 
 # --- camera AI ------------------------------------------------------------
-# A socket and the cell keeper, where its group (203) may write camera reports
+# A socket and the cell keeper, where its group (205) may write camera reports
 # and cannot open the list. Not the arm driver: no rule connects the two.
 allow vision_t self:ability { nonroot channel_connect:io_sock_t,cell_t network/jailroot };
 
@@ -95,7 +95,7 @@ allow aiload_t self:ability { nonroot mem_lock };
 # owner (surgbot-shm.sh).
 allow slm_t self:ability {
     settypeid:devarm_t,safetymon_t,telemetry_t,aiload_t,vcpu_spin_t,cell_t,vision_t
-    spawn_setuid:200-204 spawn_setgid:200-204 xprocess_query:200-204
+    spawn_setuid:200-205 spawn_setgid:200-205 xprocess_query:200-205
     channel_connect:devarm_t,cell_t signal:9,15 iofunc/chown
 };
 
@@ -107,8 +107,8 @@ allow slm_t self:ability {
 # cell keeper: "override NAME" is the supervisor's way to clear the list.
 allow user_root_t self:ability {
     settypeid:devarm_t,safetymon_t,armctl_t,telemetry_t,aiload_t,vcpu_spin_t,cell_t,vision_t
-    xprocess_query:200-204 signal:9,15
-    spawn_setuid:200-204 spawn_setgid:200-204
+    xprocess_query:200-205 signal:9,15
+    spawn_setuid:200-205 spawn_setgid:200-205
     channel_connect:cell_t
 };
 allow user_root_t slm_t:slm { query control };

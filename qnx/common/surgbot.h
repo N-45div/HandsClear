@@ -49,8 +49,9 @@
 #define SB_PERIOD_NS        1000000ull   /* 1 kHz control loop */
 #define SB_WIN_CYCLES       10           /* one dashboard sample per 10 ms */
 
-/* Group that may write camera reports (the AI's). */
-#define SB_AI_GID           203
+/* Group that may write camera reports: the vision program's own, so that it
+ * shares nothing else with any other program. */
+#define SB_VISION_GID       205
 
 /* ---- arm ---- */
 #define SB_NJ 3   /* base yaw, shoulder pitch, elbow pitch (+ gripper below) */

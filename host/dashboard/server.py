@@ -83,7 +83,20 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _trusted(self):
+        """Only our own address, and only from our own page. A name in Host
+        that is not ours is another site pointing its name at this machine."""
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        if re.fullmatch(r"(?:localhost|[0-9]{1,3}(?:\.[0-9]{1,3}){3})(?::[0-9]+)?", host) and (
+                not origin or origin == "http://" + host):
+            return True
+        self._send(403, b"not this way", "text/plain")
+        return False
+
     def do_GET(self):
+        if not self._trusted():
+            return
         phone = self.server.server_address[1] == self.phone_port
         pages = {"/me": "me.html"}
         if phone:
@@ -125,19 +138,22 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain")
 
     def do_POST(self):
+        if not self._trusted():
+            return
         phone = self.server.server_address[1] == self.phone_port
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             n = -1
         if self.path == "/frame" and not phone and 0 < n <= FRAME_MAX:
-            latest["frame"] = self.rfile.read(n)
-            latest["frame_at"] = time.monotonic()
+            data = self.rfile.read(n)
+            if data[:3] != b"\xff\xd8\xff":
+                self._send(400, b"not a JPEG", "text/plain")
+                return
+            latest["frame"], latest["frame_at"] = data, time.monotonic()
             self._send(200, b"ok", "text/plain")
             return
-        # A page on some other site must not be able to press our buttons.
-        origin = self.headers.get("Origin")
-        if not 0 < n <= 64 or (origin and origin.split("://")[-1] != self.headers.get("Host")):
+        if not 0 < n <= 64:
             self._send(400, b"rejected", "text/plain")
             return
         cmd = self.rfile.read(n).decode("ascii", "replace").strip()

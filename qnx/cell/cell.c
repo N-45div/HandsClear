@@ -112,13 +112,14 @@ static int save(const sb_roster_t *r)
     char *slash = strrchr(dir, '/');
     strcpy(slash ? (slash == dir ? slash + 1 : slash) : dir, slash ? "" : ".");
     fd = open(dir, O_RDONLY);
-    if (fd == -1 || fsync(fd) != 0) {
-        sync();
+    if (fd == -1) {
+        return -1;
     }
-    if (fd != -1) {
-        close(fd);
-    }
-    return 0;
+    ok = fsync(fd) == 0;
+    int e = errno;
+    close(fd);
+    errno = e;
+    return ok ? 0 : -1;
 }
 
 /* Write down what we know. While that fails the arm stays held, and whoever
@@ -139,8 +140,14 @@ static int record(void)
         int fd = shm_open(UNSAVED, O_CREAT | O_RDWR, 0600);
         if (fd != -1) {
             close(fd);
+        } else {
+            sb_log_rt(SLOG2_ERROR, "no note in shared memory either");
         }
-        unlink(c.file);
+        if (unlink(c.file) != 0 && errno != ENOENT) {
+            /* A disk that turned read-only: the old record outlives a reboot.
+             * Nobody was told "signed in" since (docs/security-policy.md). */
+            sb_log_rt(SLOG2_ERROR, "the old record could not be removed");
+        }
         sb_log_rt(SLOG2_ERROR, "cannot write the record: %s. The arm stays held", strerror(e));
     }
     c.retry_ms = now_ms() + RETRY_MS;
@@ -213,6 +220,15 @@ static void tell_driver(void)
     }
 }
 
+static void look_for_person(void)
+{
+    if (c.camera && sb_cam_person(&c.cam, now_ms()) && sb_roster_seen(&c.roster)) {
+        tell_driver();
+        record();
+        say(SLOG2_WARNING, "camera: a hand, and nobody signed in%s%s", "", "");
+    }
+}
+
 static int on_tick(message_context_t *ctp, int code, unsigned flags, void *handle)
 {
     (void)ctp; (void)code; (void)flags; (void)handle;
@@ -227,11 +243,7 @@ static int on_tick(message_context_t *ctp, int code, unsigned flags, void *handl
             sb_log_rt(cam == SB_CAM_CLEAR ? SLOG2_INFO : SLOG2_WARNING, "camera %s", word[cam]);
             c.cam_was = cam;
         }
-        if (sb_cam_person(&c.cam, now) && sb_roster_seen(&c.roster)) {
-            tell_driver();
-            record();
-            say(SLOG2_WARNING, "camera: a hand, and nobody signed in%s%s", "", "");
-        }
+        look_for_person();
     }
     tell_driver();
     return 0;
@@ -273,6 +285,10 @@ static int request(resmgr_context_t *ctp, const char *line)
     sb_roster_t next = c.roster;
     int rc;
 
+    if (c.refused && n == 3) {
+        say(SLOG2_ERROR, "refused%s%s: the arm listens to another keeper", "", "");
+        return EBUSY;
+    }
     if (n == 3 && !strcmp(verb, "in")) {
         rc = sb_roster_enter(&next, name, code);
     } else if (n == 3 && !strcmp(verb, "out")) {
@@ -297,6 +313,11 @@ static int request(resmgr_context_t *ctp, const char *line)
             return EPERM;
         }
         rc = sb_roster_override(&next, name);
+        for (int i = 0; rc == SB_R_OK && i < SB_ROSTER_MAX; i++) {
+            if (!strcmp(c.guess[i].name, name)) {
+                memset(&c.guess[i], 0, sizeof(c.guess[0]));
+            }
+        }
     } else {
         return EINVAL;
     }
@@ -359,6 +380,7 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, iofunc_ocb_t *ocb)
         if (wanted() & ~c.told) {
             tell_driver();          /* a new veto does not wait for the tick */
         }
+        look_for_person();
     } else {
         status = request(ctp, buf);
         memset(buf, 0, sizeof(buf));    /* it held a code */
@@ -447,7 +469,7 @@ static int attach(dispatch_t *dpp, const char *path, iofunc_attr_t *attr, mode_t
     ra.msg_max_size = 2048;
     iofunc_attr_init(attr, S_IFCHR | mode, NULL, NULL);
     if (attr == &cam_attr) {
-        attr->gid = SB_AI_GID;
+        attr->gid = SB_VISION_GID;
     }
     int id = secpol_resmgr_attach(NULL, dpp, &ra, path, _FTYPE_ANY, 0, cf, iof, attr, NULL);
     if (id == -1) {

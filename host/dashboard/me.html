@@ -44,35 +44,48 @@ button:focus-visible, input:focus-visible { outline: 3px solid #2f7de1; outline-
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-let seq = null, at = 0;
+let at = 0, who = null, seq = null, asked = null;      // asked: {verb, name, seq, until}
 $("name").value = localStorage.getItem("name") || "";
 $("f").addEventListener("submit", async e => {
   e.preventDefault();
-  const name = $("name").value.trim(), code = $("code").value;
+  const verb = e.submitter.value, name = $("name").value.trim(), code = $("code").value;
   localStorage.setItem("name", name);
-  $("answer").textContent = "Asking the cell…";
-  try {
-    const r = await fetch("/people", { method: "POST", body: `${e.submitter.value} ${name} ${code}` });
-    if (!r.ok) $("answer").textContent = "Check the name and the code.";
-  } catch { $("answer").textContent = "No connection. Nothing was changed."; }
   $("code").value = "";
+  if (!who) { $("answer").textContent = "The cell is not answering. Stay out."; return; }
+  if (verb === "in" && who.includes(name)) { $("answer").textContent = `${name} is on the list already.`; return; }
+  $("answer").textContent = "Asking the cell…";
+  asked = { verb, name, seq, until: performance.now() + 3000 };
+  try { if (!(await fetch("/people", { method: "POST", body: `${verb} ${name} ${code}` })).ok) fail("Check the name and the code."); }
+  catch { fail("No connection."); }
 });
+// Only the list itself says who is inside. No answer is never a yes.
+function fail(why) {
+  const stay = asked && asked.verb === "in" ? " You are NOT signed in. Stay out and try again." : " You are still on the list.";
+  asked = null; $("answer").textContent = why + stay;
+}
+function judge(last) {
+  if (!asked) return;
+  if (who.includes(asked.name) === (asked.verb === "in")) {
+    $("answer").textContent = asked.verb === "in" ? "You are signed in. The arm is locked." : "You are signed out."; asked = null;
+  } else if (seq !== asked.seq && /^(in|out)? ?refused|cannot/.test(last)) fail(last[0].toUpperCase() + last.slice(1) + ".");
+}
 new EventSource("/events").onmessage = m => {
   let d; try { d = JSON.parse(m.data); } catch { return; }
   at = performance.now();
   const c = d.cell, box = $("now");
-  if (!c) { box.className = "full"; box.innerHTML = "Cell keeper not answering<small>The arm is held. Stay out.</small>"; return; }
-  const who = c.inside.split(" ").slice(1), small = document.createElement("small");
+  if (!c) { who = null; box.className = "full"; box.innerHTML = "Cell keeper not answering<small>The arm is held. Stay out.</small>"; return; }
+  who = c.inside.split(" ").slice(1);
+  const small = document.createElement("small");
   box.className = who.length ? "full" : "empty";
   box.textContent = who.length ? who.join(", ") + (who.length > 1 ? " are inside" : " is inside") : "Nobody is inside";
   small.textContent = who.length ? "The arm cannot start." : "Sign in before you go in.";
   box.append(small);
   $("supervisor").hidden = !who.includes("unknown");
   const [n, ...msg] = c.last.split(" ");
-  if (seq !== null && n !== seq) $("answer").textContent = msg.join(" ");
-  seq = n;
+  seq = n; judge(msg.join(" "));
 };
-setInterval(() => { if (performance.now() - at > 2000) { $("now").className = ""; $("now").textContent = "No answer from the cell. Treat it as occupied."; } }, 500);
+setInterval(() => { if (asked && performance.now() > asked.until) fail("No answer from the cell."); }, 200);
+setInterval(() => { if (performance.now() - at > 2000) { who = null; $("now").className = ""; $("now").textContent = "No answer from the cell. Treat it as occupied."; } }, 500);
 </script>
 </body>
 </html>

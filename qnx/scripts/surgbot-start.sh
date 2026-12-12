@@ -36,8 +36,8 @@ if [ ! -e /dev/surgarm ]; then
 fi
 
 nohup $B/cell $CELL_ARGS > $L/cell.log 2>&1 &
-# User and group of the AI: it can write camera reports and nothing else.
-nohup $B/vision -U 203:203 > $L/vision.log 2>&1 &
+# A user and group of its own: it can write camera reports and nothing else.
+nohup $B/vision -U 205:205 > $L/vision.log 2>&1 &
 nohup $B/telemetry -H $HOST_IP > $L/telemetry.log 2>&1 &
 nohup $B/aiload > $L/aiload.log 2>&1 &
 nohup $B/safetymon $SAFETY_ARGS -- $B/armctl $ARMCTL_ARGS > $L/safetymon.log 2>&1 &

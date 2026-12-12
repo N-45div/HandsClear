@@ -97,7 +97,7 @@ static int arm_request(int dcmd, void *data, size_t len)
  * arm must not depend on it. */
 static struct {
     pthread_mutex_t mu;
-    char     ask[4][64];        /* requests waiting, oldest first */
+    char     ask[16][64];       /* requests waiting, oldest first */
     int      asks;
     char     text[640];         /* what /dev/cell said last */
     size_t   len;
@@ -142,7 +142,7 @@ static void *cell_thread(void *arg)
 static void cell_request(const char *line)
 {
     pthread_mutex_lock(&cell.mu);
-    if (cell.asks < 4 && strlen(line) < sizeof(cell.ask[0])) {
+    if (cell.asks < 16 && strlen(line) < sizeof(cell.ask[0])) {
         strcpy(cell.ask[cell.asks++], line);
     }
     pthread_mutex_unlock(&cell.mu);
