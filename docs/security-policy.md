@@ -28,7 +28,7 @@ differences:
 | cell | `cell_t` | 204 | the paths `/dev/cell` and `/dev/cell-camera`, `/dev/surgarm-cell`, the disk for the record of who is inside |
 | vision (the camera AI) | `vision_t` | 205 | UDP sockets, writing reports to `/dev/cell-camera` |
 | safetymon | `safetymon_t` | 201 | the arm driver, its name `surgbot_safety`, priority up to 70, starting the controller |
-| armctl | `armctl_t` | 201 | the arm driver, the monitor's name, priority up to 70; the monitor starts it with `-C`, the calibration of the real arm |
+| armctl | `armctl_t` | 201 | the arm driver, the monitor's name, priority up to 70; the monitor starts it with `-C`, the two points of the block cycle |
 | telemetry | `telemetry_t` | 201 | the arm driver (to stop the arm), `/dev/cell` (to pass sign-ins on), UDP sockets |
 | aiload | `aiload_t` | 203 | the system log, locking its memory (the shared memory is by POSIX group, not by type) |
 | vcpu_spin | `vcpu_spin_t` | 202 | the system log |
