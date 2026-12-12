@@ -187,6 +187,21 @@ echo "== the real history was not touched"
 check "no file in /data/history changed"           [ "$(cksum /data/history/* 2>/dev/null)" = "$real" ]
 
 cell out kim 2468
+
+echo "== a diary that will not die does not hold up the stop"
+# A slay that cannot kill the diary: the stop goes on without it, and leaves its boot file.
+SLAY=$(command -v slay)
+mkdir -p log/shim
+printf '#!/bin/sh\ncase "$*" in *diary*) case "$*" in *-p*) echo 1 ;; esac; exit 0 ;; esac\nexec %s "$@"\n' "$SLAY" > log/shim/slay
+chmod +x log/shim/slay
+: > /dev/shmem/surgbot-diary-boot
+PATH=$D/log/shim:$PATH ./surgbot-stop.sh 2>log/stop.err; rc=$?
+check "the stop ends well"                         [ $rc = 0 ]
+check "  with a warning about the diary"           grep -q "will not die" log/stop.err
+check "  the keeper and the driver are gone"       no sh -c '[ -n "$(slay -p -f cell)$(slay -p -f devarm)" ]'
+check "  the diary's boot file is kept"            test -e /dev/shmem/surgbot-diary-boot
+rm -f /dev/shmem/surgbot-diary-boot log/shim/slay; rmdir log/shim
+die diary
 rm -rf $H $R $R.new
 ./surgbot-stop.sh
 echo
