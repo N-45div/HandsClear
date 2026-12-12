@@ -38,7 +38,9 @@
 
 #include "surgbot.h"
 #include "kin.h"
+#include "sbproto.h"
 
+#define DEG2RAD(x)  ((float)((x) * M_PI / 180.0))
 #define JOINT_VMAX  4.0f    /* rad/s, joint rate limit */
 
 /* Cycles in a row the driver may refuse or fail the exchange before this
@@ -59,9 +61,12 @@ typedef struct {
     float x1, y1, x2, y2, low, high;
     int   step;              /* place in the cycle, kept over a stop */
     int   settled;
-    int   started, lifting;
+    int   started;           /* the step was chosen from the pose the board reported */
+    int   phase;             /* after a start: 1 straight up, 2 across at that height */
+    int   recover;           /* the jaws were not open at the start: keep them so until the place */
+    float keep;              /* how far they were closed */
     float speed;
-    float lift[3];           /* first clear the table directly above the start */
+    float lift[3];           /* where phase 1 or 2 ends, above the start */
     float p[3];              /* moving target */
 } cycle_t;
 
@@ -76,32 +81,45 @@ static void cycle_goal(const cycle_t *c, float goal[3], float *grip)
         { 1, 0, 0 }, { 1, 0, 1 }, { 1, 1, 1 },                  /* pick at 2 */
         { 0, 1, 1 }, { 0, 0, 1 }, { 0, 0, 0 },                  /* place at 1 */
     };
-    if (c->lifting) {
-        memcpy(goal, c->lift, sizeof(c->lift));
-        *grip = c->step == 11 || c->step == 4;
-        return;
-    }
     int i = c->step;
     goal[0] = s[i].second ? c->x2 : c->x1;
     goal[1] = s[i].second ? c->y2 : c->y1;
     goal[2] = s[i].up ? c->high : c->low;
-    *grip = s[i].closed;
+    /* The jaws close only at a pick, low over a place. After a recovery they
+     * stay as they were until they are put down. */
+    *grip = s[i].closed ? (c->recover ? c->keep : 1.0f) : 0.0f;
+    if (c->phase == 1) {
+        memcpy(goal, c->lift, sizeof(c->lift));
+    } else if (c->phase == 2) {
+        goal[2] = c->lift[2];            /* across at the height it has */
+    }
 }
 
-/* Where to begin after a restart. The gripper says whether a block is being
- * carried; it is then put down at the nearer point. If not, the block lies at
- * the nearer point, because the empty gripper never crosses between them. */
+/* Where to begin after a start of the controller, or after the board lost
+ * the pose. Nothing is known but the pose the board reports.
+ *  - jaws open: no block is carried. It lies at the nearer place. Go up,
+ *    across at CARRY or at the height the arm has, down, and pick it up.
+ *  - jaws not open: a block may be in them. They are never closed first and
+ *    never opened in the air. At a place, low: open them. Anywhere else go
+ *    up, across at the height the arm has, down at the nearer place, open.
+ * With one block and two places the nearer place is right for both. */
 static void cycle_start(cycle_t *c, const sb_joints_t *meas, const float tip[3])
 {
     float d1 = hypotf(tip[0] - c->x1, tip[1] - c->y1), d2 = hypotf(tip[0] - c->x2, tip[1] - c->y2);
-    /* Even a partly closed gripper may have a block. Never start by
-     * opening it. Finish closing and put it down at the nearer point. */
-    int carrying = meas->grip > 0.0f;
-    c->step = d1 <= d2 ? (carrying ? 11 : 0) : (carrying ? 4 : 7);
+    int second = d2 < d1;
+    int open = meas->grip < 0.001f;
+    int at_place = fminf(d1, d2) < 4.0f && fabsf(tip[2] - c->low) < 4.0f;
     c->started = 1;
-    c->lifting = tip[2] < c->high;
+    c->recover = !open;
+    c->keep = meas->grip;
+    if (open) {
+        c->step = second ? 7 : 0;
+    } else {
+        c->step = at_place ? (second ? 6 : 13) : (second ? 4 : 11);
+    }
+    c->phase = at_place && !open ? 0 : (tip[2] < c->high ? 1 : 2);
     memcpy(c->lift, tip, sizeof(c->lift));
-    c->lift[2] = c->high;
+    c->lift[2] = fmaxf(tip[2], c->high);
 }
 
 /* One period of the cycle: move the target along a straight line at constant
@@ -118,9 +136,6 @@ static void cycle_step(cycle_t *c, const float tip[3], float actual_grip, float 
     }
     len = sqrtf(len);
     float k = len > c->speed * dt ? c->speed * dt / len : 1.0f;
-    if (want && actual_grip < 0.999f && (c->step == 4 || c->step == 11)) {
-        k = 0;   /* recovery with a partial grip */
-    }
     for (int i = 0; i < 3; i++) {
         c->p[i] += k * d[i];
     }
@@ -133,16 +148,60 @@ static void cycle_step(cycle_t *c, const float tip[3], float actual_grip, float 
     if (len <= c->speed * dt && off < 4.0f && *grip == want && fabsf(want - actual_grip) < 0.001f) {
         if (++c->settled >= CYC_SETTLE) {
             c->settled = 0;
-            if (c->lifting) c->lifting = 0;
-            else c->step = (c->step + 1) % CYC_STEPS;
+            if (c->phase == 1 && c->lift[2] > c->high + 0.5f) {
+                c->phase = 2;
+            } else if (c->phase) {
+                c->phase = 0;
+            } else {
+                if (c->recover && (c->step == 6 || c->step == 13)) c->recover = 0;
+                c->step = (c->step + 1) % CYC_STEPS;
+            }
         }
     } else {
         c->settled = 0;
     }
 }
 
-/* Check both verticals and the whole crossing. Two reachable ends can
- * still put the elbow past its limit in the middle. */
+/* The rest pose the board takes on after a park, as a tip position. Needs
+ * the offsets and signs of arm.conf (exported by surgbot-start.sh). */
+static int rest_tip(const sb_geom_t *g, float tip[3])
+{
+    const char *o = getenv("SB_Q90"), *iv = getenv("SB_INVERT");
+    float q90[3], q[SB_NJ] = { 0 };
+    if (!o || !iv || sb_numbers(o, q90, 3)) return -1;
+    int inv = atoi(iv);
+    for (int i = 0; i < 3; i++) {
+        float deg = q90[i] + ((inv >> i) & 1 ? -1.0f : 1.0f) * ((float)HOME[i] / 10.0f - 90.0f);
+        q[i] = DEG2RAD(deg);
+        if (q[i] < g->qmin[i] - 1e-4f || q[i] > g->qmax[i] + 1e-4f) {
+            fprintf(stderr, "armctl: the rest pose (the pose after park) has the %s at %.0f degrees, outside "
+                    "SB_LIMITS. Check Q90, INVERT and SB_LIMITS in arm.conf.\n",
+                    i == 0 ? "base" : i == 1 ? "shoulder" : "elbow", deg);
+            return -2;
+        }
+    }
+    sb_fk(g, q, tip);
+    return 0;
+}
+
+static int seg_ok(const sb_geom_t *g, const float *a, const float *b, const char *what)
+{
+    float q[SB_NJ], p[3];
+    for (int k = 0; k <= 512; k++) {
+        for (int j = 0; j < 3; j++) p[j] = a[j] + (b[j] - a[j]) * (k / 512.0f);
+        if (sb_ik(g, p, q)) {
+            fprintf(stderr, "armctl: %s passes x %.0f, y %.0f, z %.0f mm. The arm cannot reach it "
+                    "or a joint would pass its limit. Check POINTS, PICK, CARRY, SB_LINKS and SB_LIMITS in arm.conf.\n",
+                    what, p[0], p[1], p[2]);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Check the whole cycle, and the first way after a park: straight up, across
+ * at the height it has (CARRY at least), then straight down. Two reachable
+ * ends can still put the elbow past its limit in the middle. */
 static int cycle_check(const cycle_t *c, const sb_geom_t *g)
 {
     float path[][3] = {
@@ -150,15 +209,19 @@ static int cycle_check(const cycle_t *c, const sb_geom_t *g)
         { c->x2, c->y2, c->high }, { c->x2, c->y2, c->low }
     };
     for (int i = 0; i < 3; i++) {
-        const float *a = path[i], *b = path[i+1];
-        float q[SB_NJ], p[3];
-        for (int k = 0; k <= 512; k++) {
-            for (int j = 0; j < 3; j++) p[j] = a[j] + (b[j] - a[j]) * (k / 512.0f);
-            if (sb_ik(g, p, q)) {
-                fprintf(stderr, "armctl: the cycle path passes x %.0f, y %.0f, z %.0f mm. The arm cannot reach it "
-                        "or a joint would pass its limit. Check POINTS, PICK, CARRY, SB_LINKS and SB_LIMITS in arm.conf.\n", p[0], p[1], p[2]);
-                return -1;
-            }
+        if (seg_ok(g, path[i], path[i+1], "the cycle path")) return -1;
+    }
+    float r[3];
+    int rc = rest_tip(g, r);
+    if (rc == -2) return -1;
+    if (rc == 0) {
+        float zl = fmaxf(r[2], c->high), up[3] = { r[0], r[1], zl };
+        if (seg_ok(g, r, up, "the first way up from the rest pose")) return -1;
+        for (int k = 0; k < 2; k++) {
+            float over[3] = { k ? c->x2 : c->x1, k ? c->y2 : c->y1, zl };
+            float down[3] = { over[0], over[1], c->high };
+            if (seg_ok(g, up, over, "the first way across from the rest pose") ||
+                seg_ok(g, over, down, "the first way down from the rest pose")) return -1;
         }
     }
     return 0;
@@ -307,6 +370,7 @@ int main(int argc, char **argv)
     memcpy(hand_raw, tip_ref, sizeof(hand_raw));
     memcpy(tip_meas, tip_ref, sizeof(tip_meas));
     cyc.speed = fminf(vmax, CYC_SPEED);
+    uint32_t pose_gen = st.pose_gen;
 
     const double fs = 1e9 / (double)SB_PERIOD_NS;
     sb_lpf3_t lpf;
@@ -432,6 +496,10 @@ int main(int argc, char **argv)
         if (rc == EOK) {
             st = x.state;
             xchg_fail = 0;
+            if (st.pose_gen != pose_gen) {
+                pose_gen = st.pose_gen;
+                cyc.started = 0;      /* the board lost the pose: the old step means nothing */
+            }
         } else if (++xchg_fail >= XCHG_FAIL_MAX) {
             sb_log(SLOG2_ERROR, "%s is not taking commands (%s): exiting to be restarted",
                    SB_ARM_PATH, rc == EBUSY ? "another controller owns the arm" : strerror(rc));

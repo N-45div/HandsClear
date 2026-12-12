@@ -22,17 +22,24 @@ VCPU_SPIN=${VCPU_SPIN:-1}
 case " $DEVARM_ARGS " in
     *" -s "*)
         CELL_ARGS=${CELL_ARGS:-" "}
-        if [ -f "$D/arm.conf" ]; then
-            . "$D/arm.conf" || exit 1
-            export SB_LINKS SB_LIMITS
-            for value in "$SB_LINKS" "$SB_LIMITS" "$INVERT" "$Q90" "$GRIP" "$POINTS" "$PICK" "$CARRY" "$SPEED"; do
-                case "$value" in
-                    ""|*[!0-9.,-]*) echo "arm.conf needs numbers separated by commas. Check '$value'." >&2; exit 1 ;;
-                esac
-            done
-            DEVARM_ARGS="$DEVARM_ARGS -i $INVERT -o $Q90 -g $GRIP"
-            ARMCTL_ARGS="${ARMCTL_ARGS:--C $POINTS,$PICK,$CARRY -V $SPEED}"
-        fi ;;
+        if [ ! -f "$D/arm.conf" ]; then
+            echo "A serial arm needs $D/arm.conf with the numbers of the arm. Nothing started." >&2
+            echo "Copy qnx/scripts/arm.conf there after you edited it: docs/first-run.md" >&2
+            exit 1
+        fi
+        . "$D/arm.conf" || exit 1
+        for name in SB_LINKS SB_LIMITS INVERT Q90 GRIP POINTS PICK CARRY SPEED; do
+            eval "value=\$$name"
+            case "$value" in
+                ""|*[!0-9.,-]*)
+                    echo "arm.conf: $name is missing or is not numbers separated by commas (it is '$value'). Nothing started." >&2
+                    exit 1 ;;
+            esac
+        done
+        export SB_LINKS SB_LIMITS
+        export SB_INVERT=$INVERT SB_Q90=$Q90      # armctl checks the way from the rest pose
+        DEVARM_ARGS="$DEVARM_ARGS -i $INVERT -o $Q90 -g $GRIP"
+        ARMCTL_ARGS="${ARMCTL_ARGS:--C $POINTS,$PICK,$CARRY -V $SPEED}" ;;
     *)  # Simulated arm: carry a block between two places, no camera.
         CELL_ARGS=${CELL_ARGS:--N}
         ARMCTL_ARGS=${ARMCTL_ARGS:--C 130,-50,130,50,40,90} ;;

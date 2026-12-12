@@ -11,7 +11,9 @@
  *                       in real time, e.g. for host/tools/armlink.py or as the
  *                       QNX VM's second serial port. Touch /tmp/fw_sim_estop to
  *                       press the E-stop; write "ax ay bx by btnA btnB" to
- *                       /tmp/fw_sim_joy to move the sticks.
+ *                       /tmp/fw_sim_joy to move the sticks. With the environment variable
+ *                       FW_SIM_PREFIX the files are PREFIX_estop, PREFIX_joy and so on.
+ *                       --unparked: start without a pose, like a board after power-up.
  */
 #include <cstdint>
 #include <cstdio>
@@ -169,6 +171,17 @@ static void follow(int ms, uint16_t &seq, int a, int b, int c, int d)
 
 /* Real-time fake board on a pty: sticks centred, E-stop closed. Pressing the
  * E-stop is simulated by touching /tmp/fw_sim_estop. */
+/* The files that stand for the switch, the sticks and the cable. */
+static const char *ctl(const char *name)
+{
+    static char path[4][200];
+    static int n;
+    const char *prefix = getenv("FW_SIM_PREFIX");
+    char *p = path[n++ % 4];
+    snprintf(p, 200, "%s%s", prefix ? prefix : "/tmp/fw_sim", name);
+    return p;
+}
+
 static int pty_main(bool parked)
 {
     int m = posix_openpt(O_RDWR | O_NOCTTY);
@@ -198,23 +211,23 @@ static int pty_main(bool parked)
         timespec t;
         clock_gettime(CLOCK_MONOTONIC, &t);
         fake_ms = (uint32_t)((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
-        fake_pin[ESTOP_PIN] = access("/tmp/fw_sim_estop", F_OK) == 0 ? HIGH : LOW;
+        fake_pin[ESTOP_PIN] = access(ctl("_estop"), F_OK) == 0 ? HIGH : LOW;
         /* Sticks and buttons: /tmp/fw_sim_joy holds "ax ay bx by btnA btnB"
          * with sticks in -1000..1000. No file = hands off. */
         static uint32_t joy_check;
         if (fake_ms - joy_check >= 20) {
             joy_check = fake_ms;
-            Serial.disconnected = access("/tmp/fw_sim_disconnect", F_OK) == 0;
-            bool reboot = access("/tmp/fw_sim_reset", F_OK) == 0;
+            Serial.disconnected = access(ctl("_disconnect"), F_OK) == 0;
+            bool reboot = access(ctl("_reset"), F_OK) == 0;
             if (reboot && !reset) {
                 ::reboot(ESP_RST_SW);
             }
             if (!reboot && reset && parked) {
-                send("P*50\n");     /* the owner parks the board again */
+                send("R\nP*50\n");   /* the owner runs resume and park again */
             }
             reset = reboot;
             int v[6] = { 0, 0, 0, 0, 0, 0 };
-            FILE *f = fopen("/tmp/fw_sim_joy", "r");
+            FILE *f = fopen(ctl("_joy"), "r");
             if (f) {
                 if (fscanf(f, "%d %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) < 4) {
                     memset(v, 0, sizeof v);

@@ -213,6 +213,9 @@ static struct {
 
     uint64_t tx_ns;
     uint16_t jseq;
+    uint16_t floor;          /* a frame counts only if it answers a command numbered after this */
+    uint32_t pose_gen;       /* board reports no pose: the controller must start afresh */
+    int      was_unknown;
     /* Every status frame since the last exchange. The line delivers them in
      * clumps, and the re-arm gesture must see each one in order. */
     sbp_status_t q[16];
@@ -461,13 +464,19 @@ static void ser_update(uint64_t now, int exchange)
     if (age > SBP_LINK_MS * 1000000ull) {
         bh |= SB_HOLD_LINK;
     }
+    int unknown = (st.flags & SBP_F_UNKNOWN) != 0;
+    if (unknown && !ser.was_unknown) {
+        ser.pose_gen++;
+    }
+    ser.was_unknown = unknown;
     if (ser.pending || (bh & ~g.board_hold)) {
         hold_arm(SB_HOLD_REARM);
         sb_rearm_reset(&ser.rearm);
-        ser.qn = 0;             /* frames from before the fault never count */
+        ser.flush = 1;          /* frames from before the fault never count */
     }
     if (ser.flush) {
         ser.qn = 0;
+        ser.floor = ser.jseq;   /* nor frames still on the line: the board must answer a new number */
         ser.flush = 0;
     }
     ser.pending = 0;
@@ -494,6 +503,9 @@ static void ser_update(uint64_t now, int exchange)
     }
     for (unsigned k = 0; exchange && k < ser.qn; k++) {
         const sbp_status_t *f = &ser.q[k];
+        if ((int16_t)((uint16_t)f->jseq - ser.floor) <= 0) {
+            continue;           /* made before the hold was last changed */
+        }
         int down = (f->btn & SBP_BTN_B) != 0;
         int action = sb_rearm_frame(&ser.rearm, f, g.hold | bh, g.lease.ctl != NULL);
         if (down && !ser.b_down && (g.hold & SB_HOLD_REARM) && action == SB_WAIT) {
@@ -557,7 +569,9 @@ static void ser_transmit(uint64_t now)
     }
     ser.tx_ns = now;
     if (g.hold | g.board_hold) {
-        ser_send("H");
+        char h[16];
+        snprintf(h, sizeof h, "H,%u", (unsigned)++ser.jseq);
+        ser_send(h);
         return;
     }
     char buf[SBP_LINE_MAX];
@@ -626,6 +640,7 @@ static void fill_state(sb_arm_state_t *st)
     st->starts = g.starts;
     st->refused = g.refused;
     st->refused_hold = g.refused_hold;
+    st->pose_gen = ser.pose_gen;
 }
 
 static int check_mask(uint32_t mask, int release)
@@ -1017,6 +1032,7 @@ int main(int argc, char **argv)
     int baud = SBP_BAUD;
     unsigned inv = 0;
     float q90[3] = { 0.0f, 90.0f, -90.0f };
+    int given = 0;                 /* -i, -o and -g, one bit each */
     float grip[2] = { 70.0f, 110.0f };
     int opt;
 
@@ -1036,18 +1052,21 @@ int main(int argc, char **argv)
                 return 1;
             }
             inv = *optarg - '0';
+            given |= 1;
             break;
         case 'o':
             if (sb_numbers(optarg, q90, 3)) {
                 fprintf(stderr, "devarm: need three joint offsets at servo 90 in degrees\n");
                 return 1;
             }
+            given |= 2;
             break;
         case 'g':
             if (sb_numbers(optarg, grip, 2)) {
                 fprintf(stderr, "devarm: need open,closed servo angles in degrees\n");
                 return 1;
             }
+            given |= 4;
             break;
         case 'J': ser.joy_invert = (unsigned)strtoul(optarg, NULL, 0); break;
         case 'T': g.tremor_mm = strtof(optarg, NULL); break;
@@ -1065,6 +1084,11 @@ int main(int argc, char **argv)
     g.hold = SB_HOLD_REARM | (no_boot_hold ? 0 : SB_HOLD_SAFETY | SB_HOLD_CELL);
     if (sb_geom_load(&g.geom)) return 1;
     g.t0_ns = g.t_last_ns = sb_now_ns();
+    if (dev && (given != 7 || !getenv("SB_LINKS") || !getenv("SB_LIMITS"))) {
+        fprintf(stderr, "devarm: a serial arm needs every number of arm.conf (links, limits, signs, "
+                "offsets, gripper). Start it with surgbot-start.sh; see docs/first-run.md\n");
+        return 1;
+    }
     if (dev) {
         g.backend = SB_BACKEND_SERIAL;
         g.dev = dev;
