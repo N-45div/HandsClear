@@ -28,7 +28,7 @@ differences:
 | cell | `cell_t` | 204 | the paths `/dev/cell` and `/dev/cell-camera`, `/dev/surgarm-cell`, the disk for the record of who is inside |
 | vision (the camera AI) | `vision_t` | 205 | UDP sockets, writing reports to `/dev/cell-camera` |
 | safetymon | `safetymon_t` | 201 | the arm driver, its name `surgbot_safety`, priority up to 70, starting the controller |
-| armctl | `armctl_t` | 201 | the arm driver, the monitor's name, priority up to 70 |
+| armctl | `armctl_t` | 201 | the arm driver, the monitor's name, priority up to 70; the monitor starts it with `-C`, the calibration of the real arm |
 | telemetry | `telemetry_t` | 201 | the arm driver (to stop the arm), `/dev/cell` (to pass sign-ins on), UDP sockets |
 | aiload | `aiload_t` | 203 | the system log, locking its memory (the shared memory is by POSIX group, not by type) |
 | vcpu_spin | `vcpu_spin_t` | 202 | the system log |
@@ -88,7 +88,7 @@ network the AI's computer is on.
 - **A disk that fails.** When a sign-in cannot be written down, the person is
   on the list and the arm is held, but the answer is an error, and a restarted
   keeper counts "unknown" as inside. If the disk has turned read-only, the old
-  record cannot be removed, so after a power loss the list is the last one that
+  record cannot be removed, so after a restart the list is the last one that
   was written. Only the answer "is inside" without an error is a promise.
 - **The network.** Anybody on the local network of the QNX machine can send
   "clear" reports and stop commands. They cannot start the real arm: its start
@@ -130,8 +130,10 @@ ssh root@ADDRESS 'slay -s KILL -Q safetymon; sleep 4; pidin -f an_W | grep -E "s
 ssh root@ADDRESS 'slmctl "stop surgbot"; sleep 3; slmctl "start surgbot"'
 ```
 
-`host/tests/pull_plug.sh` signs somebody in, kills the virtual machine three
-times and checks that they are still on the list after every boot.
+`host/tests/pull_plug.sh` signs somebody in, kills the virtual machine abruptly
+(`kill -9`, no shutdown) three times and checks that they are still on the list
+after every boot. The host stays up, so this does not test a disk that loses its
+own cache.
 
 `SECURE=1 SECPOL=open host/scripts/vm-create.sh` builds the same image in the
 SDP's learning mode. Nothing is enforced there, and `check.sh` fails on every
