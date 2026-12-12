@@ -31,8 +31,12 @@ chmod 660 /dev/shmem/surgbot-v4
 mkdir -p /data/cell
 /system/bin/chown 204:204 /data/cell
 chmod 700 /data/cell
-# The action diary's two files: its directory is its own, 206 alone.
-mkdir -p /data/history
-/system/bin/chown 206:206 /data/history
-chmod 700 /data/history
+}
+
+# Run once by SLM before the diary, and by nobody else: the diary's directory is
+# its own, 206 alone. A part of its own, so that when it cannot be made only the
+# diary stays away, not the list of people or the arm's driver.
+[perms=555] surgbot-diary-dir.sh = {
+#!/bin/sh
+mkdir -p /data/history && /system/bin/chown 206:206 /data/history && chmod 700 /data/history
 }

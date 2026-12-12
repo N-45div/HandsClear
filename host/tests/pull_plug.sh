@@ -90,4 +90,23 @@ say "out maya 2468"
 expect "her own code" 0
 plug
 expect "plug pulled after she left" 0
+
+# The diary's directory cannot be made (a link to nowhere is in its place): the diary stays
+# away, the list and the arm's driver start all the same and a person can go in.
+on_qnx 'mv /data/history /data/history.keep && ln -s /nonexistent /data/history; sync'
+plug
+expect "no directory for the diary: the list is up" 0
+case "$(on_qnx 'on -T telemetry_t cat /dev/surgarm' | grep '^hold')" in
+    *hold*) echo "ok      the arm's driver is up" ;;
+    *) echo "FAIL    the arm's driver did not start"; bad=1 ;;
+esac
+if on_qnx 'test -e /dev/history'; then echo "FAIL    a diary without a directory"; bad=1; else echo "ok      no diary"; fi
+say "in maya 2468"
+expect "she can sign in" "1 maya"
+say "out maya 2468"
+expect "and out" 0
+on_qnx 'rm -f /data/history && mv /data/history.keep /data/history; sync'
+plug
+survived "P3 signed in"
+expect "the diary is back, the list is empty" 0
 exit $bad

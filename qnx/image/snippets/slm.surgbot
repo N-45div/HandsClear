@@ -53,12 +53,22 @@
     <SLM:repair>restart</SLM:repair>
   </SLM:component>
 
+  <!-- Run once: the diary's directory. Nothing but the diary needs it, so that
+       when it cannot be made only the diary stays away. -->
+  <SLM:component name="surgbot-diary-dir">
+    <SLM:depend state="stateless">root-fs</SLM:depend>
+    <SLM:command>surgbot-diary-dir.sh</SLM:command>
+    <SLM:waitfor wait="exits">0</SLM:waitfor>
+    <SLM:type>slm_t</SLM:type>
+  </SLM:component>
+
   <!-- What happened, written down. Not a session dependency on the driver or the
        keeper: it finds them again by itself, and nothing waits for it. -->
   <SLM:component name="surgbot-diary">
     <SLM:depend state="stateless">surgbot-devarm</SLM:depend>
     <SLM:depend state="stateless">surgbot-cell</SLM:depend>
     <SLM:depend>surgbot-shm</SLM:depend>
+    <SLM:depend>surgbot-diary-dir</SLM:depend>
     <SLM:command>/proc/boot/diary</SLM:command>
     <SLM:args>-d /data/history</SLM:args>
     <SLM:waitfor wait="pathname">/dev/history</SLM:waitfor>
