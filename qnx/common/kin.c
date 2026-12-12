@@ -119,7 +119,7 @@ int sb_nogo_apply(const float center[3], float radius, float p[3])
         return 0;
     }
     if (dist < 1e-6f) {
-        /* Exactly at the centre: push straight up, away from tissue. */
+        /* Exactly at the centre: push straight up. */
         d[0] = 0.0f; d[1] = 0.0f; d[2] = 1.0f;
         dist = 1.0f;
     }
@@ -127,4 +127,82 @@ int sb_nogo_apply(const float center[3], float radius, float p[3])
         p[i] = center[i] + d[i] * (radius / dist);
     }
     return 1;
+}
+
+static float dot(const float a[3], const float b[3])
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+static float delta(const float a[3], const float b[3], float d[3])
+{
+    for (int i = 0; i < 3; i++) d[i] = a[i] - b[i];
+    return sqrtf(dot(d, d));
+}
+
+int sb_tip_step(const sb_geom_t *g, const float center[3], float radius,
+                const float target[3], float step, float joint_step,
+                float q[SB_NJ], float tip[3], float excess[3])
+{
+    float goal[3], next[3], want[SB_NJ], d[3], normal[3];
+    memcpy(goal, target, sizeof(goal));
+    int hit = sb_nogo_apply(center, radius, goal);
+    memset(excess, 0, 3 * sizeof(float));
+    if (sb_ik(g, goal, want)) {
+        float reachable[3];
+        sb_fk(g, want, reachable);
+        delta(goal, reachable, excess);
+        memcpy(goal, reachable, sizeof(goal));
+    }
+
+    sb_fk(g, q, tip);
+    float dist = delta(tip, center, normal);
+    float len = delta(goal, tip, d);
+    if (len < 1e-5f) return hit;
+    /* Bound the chord even for a very large -V or a very small sphere. */
+    if (radius > 0) step = fminf(step, 0.1f * radius);
+    float scale = fminf(1.0f, step / len);
+    for (int i = 0; i < 3; i++) next[i] = tip[i] + scale * d[i];
+    if (sb_nogo_apply(center, radius, next)) {
+        hit = 1;
+        if (dist < radius + 0.001f && dist > 1e-5f) {
+            /* Follow the tangent. Head-on there is no preferred side. */
+            float k = dot(d, normal) / (dist * dist);
+            for (int i = 0; i < 3; i++) d[i] -= k * normal[i];
+            if (dot(d, d) < 1e-6f) {
+                int axis = fabsf(normal[2]) < 0.9f * dist ? 2 : 1;
+                k = normal[axis] / (dist * dist);
+                for (int i = 0; i < 3; i++) d[i] = (i == axis) - k * normal[i];
+            }
+            scale = fminf(step, len) / sqrtf(dot(d, d));
+            for (int i = 0; i < 3; i++) next[i] = tip[i] + scale * d[i];
+            sb_nogo_apply(center, radius, next);
+        }
+    }
+
+    sb_ik(g, next, want);
+    scale = 1.0f;
+    for (int i = 0; i < SB_NJ; i++) {
+        float change = fabsf(want[i] - q[i]);
+        if (change > joint_step) scale = fminf(scale, joint_step / change);
+    }
+    /* Joint limits can undo a Cartesian projection. Check the actual
+     * command and its chord, backing off to the last safe pose if needed. */
+    for (int tries = 0; tries < 12; tries++, scale *= 0.5f) {
+        float cmd[SB_NJ], actual[3], closest[3];
+        for (int i = 0; i < SB_NJ; i++) cmd[i] = q[i] + scale * (want[i] - q[i]);
+        sb_fk(g, cmd, actual);
+        float moved = delta(actual, tip, d);
+        if (moved > step + 0.0001f) continue;
+        float t = moved > 0 ? clampf(-dot(normal, d) / dot(d, d), 0, 1) : 0;
+        for (int i = 0; i < 3; i++) closest[i] = normal[i] + t * d[i];
+        if (sqrtf(dot(closest, closest)) < fminf(dist, radius - 0.01f)) {
+            hit = 1;
+            continue;
+        }
+        memcpy(q, cmd, sizeof(cmd));
+        memcpy(tip, actual, sizeof(actual));
+        break;
+    }
+    return hit;
 }

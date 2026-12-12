@@ -18,9 +18,11 @@ COMMON_LIBS := -lslog2
 KIN    := common/kin.c
 HDRS   := common/surgbot.h common/kin.h common/lease.h
 LEASE  := common/lease.c
+REARM  := common/rearm.c
 
 BINS := $(OUT)/devarm $(OUT)/armctl $(OUT)/safetymon $(OUT)/telemetry $(OUT)/aiload \
-        $(OUT)/vcpu_spin $(OUT)/kin_test $(OUT)/proto_test $(OUT)/lease_test
+        $(OUT)/vcpu_spin $(OUT)/kin_test $(OUT)/proto_test $(OUT)/lease_test $(OUT)/rearm_test \
+        $(OUT)/arm_test
 
 # Serial protocol shared with the ESP32 firmware (header only).
 PROTO  := ../firmware/surgbot_arm/sbproto.h
@@ -30,8 +32,8 @@ all: $(BINS)
 $(OUT):
 	mkdir -p $@
 
-$(OUT)/devarm: devarm/devarm.c $(COMMON) $(KIN) $(LEASE) $(HDRS) $(PROTO) | $(OUT)
-	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ devarm/devarm.c $(COMMON) $(KIN) $(LEASE) $(LDLIBS) $(COMMON_LIBS) -lsecpol
+$(OUT)/devarm: devarm/devarm.c $(COMMON) $(KIN) $(LEASE) $(REARM) common/rearm.h $(HDRS) $(PROTO) | $(OUT)
+	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ devarm/devarm.c $(COMMON) $(KIN) $(LEASE) $(REARM) $(LDLIBS) $(COMMON_LIBS) -lsecpol
 
 $(OUT)/armctl: armctl/armctl.c $(COMMON) $(KIN) $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ armctl/armctl.c $(COMMON) $(KIN) $(LDLIBS) $(COMMON_LIBS)
@@ -39,8 +41,8 @@ $(OUT)/armctl: armctl/armctl.c $(COMMON) $(KIN) $(HDRS) | $(OUT)
 $(OUT)/safetymon: safetymon/safetymon.c $(COMMON) $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ safetymon/safetymon.c $(COMMON) $(LDLIBS) $(COMMON_LIBS)
 
-$(OUT)/telemetry: telemetry/telemetry.c $(COMMON) $(HDRS) | $(OUT)
-	$(QCC) $(CFLAGS) -o $@ telemetry/telemetry.c $(COMMON) $(LDLIBS) $(COMMON_LIBS) -lsocket
+$(OUT)/telemetry: telemetry/telemetry.c $(COMMON) $(KIN) $(HDRS) | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ telemetry/telemetry.c $(COMMON) $(KIN) $(LDLIBS) $(COMMON_LIBS) -lsocket
 
 $(OUT)/aiload: aiload/aiload.c $(COMMON) $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ aiload/aiload.c $(COMMON) $(LDLIBS) $(COMMON_LIBS)
@@ -57,6 +59,12 @@ $(OUT)/proto_test: tests/proto_test.c $(PROTO) | $(OUT)
 $(OUT)/lease_test: tests/lease_test.c $(LEASE) common/lease.h | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ tests/lease_test.c $(LEASE)
 
+$(OUT)/rearm_test: tests/rearm_test.c $(REARM) common/rearm.h common/surgbot.h $(PROTO) | $(OUT)
+	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ tests/rearm_test.c $(REARM)
+
+$(OUT)/arm_test: tests/arm_test.c common/surgbot.h common/rt.c common/shm.c | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ tests/arm_test.c common/rt.c common/shm.c
+
 # The tests that make no QNX calls also run on the build machine:
 #   make check
 HOSTCC  ?= cc
@@ -68,9 +76,11 @@ check:
 	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/kin_test tests/kin_test.c $(KIN) -lm
 	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/proto_test tests/proto_test.c
 	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/lease_test tests/lease_test.c $(LEASE)
+	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/rearm_test tests/rearm_test.c $(REARM)
 	$(HOSTOUT)/kin_test
 	$(HOSTOUT)/proto_test
 	$(HOSTOUT)/lease_test
+	$(HOSTOUT)/rearm_test
 
 clean:
 	rm -rf build

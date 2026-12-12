@@ -16,7 +16,7 @@ VCPU_SPIN=${VCPU_SPIN:-1}
 SAFETY_ARGS=${SAFETY_ARGS:--w 10000 -m 12}
 mkdir -p $L
 
-"$D/surgbot-stop.sh"
+"$D/surgbot-stop.sh" || exit 1
 
 if [ "$VCPU_SPIN" = 1 ]; then
     nohup $B/vcpu_spin > $L/vcpu_spin.log 2>&1 &

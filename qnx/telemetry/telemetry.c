@@ -1,7 +1,7 @@
 /*
  * telemetry.c - streams SurgBot state to the host dashboard and accepts
  * demo commands from it. Runs at low priority: it must never disturb the
- * control loop, and it only reads shared memory.
+ * control loop. The driver is authoritative even when armctl is gone.
  *
  * Out: one JSON datagram per tick to HOST:5005 (default 30 Hz).
  * In:  text commands on UDP port 5006:
@@ -9,7 +9,7 @@
  *        unsafe <0|1>  1 = drop the controller to the AI's priority (demo)
  *        filter <0|1>  tremor filter off/on
  *        scale <pct>   motion scaling, 5..100 %
- *        estop | resume
+ *        estop | resume | rearm
  *        crash         SIGKILL the controller (safety monitor must react)
  *        hang <ms>     SIGSTOP the controller for <ms>, then SIGCONT
  *        reset         reset statistics
@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #include "surgbot.h"
+#include "kin.h"
 
 static sb_shm_t *shm;
 static int arm_fd = -1;
@@ -66,7 +67,7 @@ static void put_vec(const char *key, const float *v, int n)
     put("]");
 }
 
-static int arm_ctl(int dcmd, uint32_t mask)
+static int arm_request(int dcmd, void *data, size_t len)
 {
     if (arm_fd == -1) {
         arm_fd = open(SB_ARM_PATH, O_RDWR);
@@ -74,11 +75,26 @@ static int arm_ctl(int dcmd, uint32_t mask)
             return -1;
         }
     }
-    int rc = devctl(arm_fd, dcmd, &mask, sizeof(mask), NULL);
-    if (rc != EOK) {
+    int rc;
+    if (dcmd) {
+        rc = devctl(arm_fd, dcmd, data, len, NULL);
+    } else {
+        ssize_t n = write(arm_fd, data, len);
+        rc = n < 0 ? errno : (size_t)n == len ? EOK : EIO;
+    }
+    if (rc == EOK) return 0;
+    if (rc != EPERM && rc != EBUSY && rc != EINVAL) {
         close(arm_fd);
         arm_fd = -1;
-        return -1;
+    }
+    return -1;
+}
+
+static pid_t controller(void)
+{
+    sb_arm_state_t st;
+    if (arm_request(DCMD_SB_GETSTATE, &st, sizeof(st)) == 0 && st.ctl_pid == shm->ctl_pid) {
+        return st.ctl_pid;
     }
     return 0;
 }
@@ -97,7 +113,7 @@ static void handle_cmd(char *line)
      * no file write in front of an E-stop, and the log is a ring in memory,
      * so a flood of commands cannot fill a disk. */
     static const char *const known[] = {
-        "ai", "unsafe", "filter", "scale", "estop", "resume", "crash", "hang", "reset"
+        "ai", "unsafe", "filter", "scale", "estop", "resume", "rearm", "crash", "hang", "reset"
     };
     int is_known = 0;
     for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
@@ -122,16 +138,22 @@ static void handle_cmd(char *line)
     } else if (!strcmp(word, "scale") && n == 2 && arg >= 5 && arg <= 100) {
         shm->cmd_scale_pct = (int32_t)arg;
     } else if (!strcmp(word, "estop")) {
-        arm_ctl(DCMD_SB_HOLD, SB_HOLD_ESTOP);
-    } else if (!strcmp(word, "resume")) {
-        arm_ctl(DCMD_SB_RELEASE, SB_HOLD_ESTOP);
+        uint32_t mask = SB_HOLD_ESTOP;
+        arm_request(DCMD_SB_HOLD, &mask, sizeof(mask));
+    } else if (!strcmp(line, "resume")) {
+        uint32_t mask = SB_HOLD_ESTOP;
+        arm_request(DCMD_SB_RELEASE, &mask, sizeof(mask));
+    } else if (!strcmp(line, "rearm")) {
+        arm_request(0, "rearm", 5);
     } else if (!strcmp(word, "crash")) {
-        if (shm->ctl_pid > 0) {
-            kill(shm->ctl_pid, SIGKILL);
+        pid_t pid = controller();
+        if (pid > 0) {
+            kill(pid, SIGKILL);
         }
     } else if (!strcmp(word, "hang") && n == 2 && arg > 0 && arg <= 10000) {
-        if (shm->ctl_pid > 0 && hang_pid == 0 && kill(shm->ctl_pid, SIGSTOP) == 0) {
-            hang_pid = shm->ctl_pid;
+        pid_t pid = controller();
+        if (pid > 0 && hang_pid == 0 && kill(pid, SIGSTOP) == 0) {
+            hang_pid = pid;
             hang_until_ns = sb_now_ns() + (uint64_t)arg * 1000000ull;
         }
     } else if (!strcmp(word, "reset")) {
@@ -195,6 +217,8 @@ int main(int argc, char **argv)
 
     sb_log(SLOG2_INFO, "-> %s:%d at %d Hz, commands on :%d", host, port, rate, lport);
 
+    sb_geom_t geom;
+    sb_geom_default(&geom);
     static sb_shm_t snap;
     uint64_t last_win = 0;
     int first = 1;
@@ -211,10 +235,14 @@ int main(int argc, char **argv)
         ssize_t r;
         while ((r = recv(rx, buf, sizeof(buf) - 1, 0)) > 0) {
             buf[r] = '\0';
-            handle_cmd(buf);
+            if (!memchr(buf, '\0', (size_t)r)) handle_cmd(buf);
         }
+        sb_arm_state_t arm = { 0 };
+        int up = arm_request(DCMD_SB_GETSTATE, &arm, sizeof(arm)) == 0;
         if (hang_pid && sb_now_ns() >= hang_until_ns) {
-            kill(hang_pid, SIGCONT);
+            if (up && hang_pid == arm.ctl_pid) {
+                kill(hang_pid, SIGCONT);
+            }
             hang_pid = 0;
         }
 
@@ -231,6 +259,10 @@ int main(int argc, char **argv)
             }
         }
 
+        if (up) {
+            snap.q_meas = arm.meas;
+            sb_fk(&geom, arm.meas.q, snap.tip_meas);
+        }
         uint64_t head = snap.win_head;
         if (first || head < last_win) {
             last_win = head > 60 ? head - 60 : 0;
@@ -243,13 +275,17 @@ int main(int argc, char **argv)
         pos = 0;
         put("{\"v\":1,\"t\":%llu,", (unsigned long long)(sb_now_ns() / 1000000ull));
         put("\"ctl\":{\"pid\":%d,\"prio\":%d,\"precise\":%u,\"cyc\":%llu,\"miss\":%llu,",
-            snap.ctl_pid, snap.ctl_prio, snap.ctl_timer_precise,
+            up ? arm.ctl_pid : 0, snap.ctl_prio, snap.ctl_timer_precise,
             (unsigned long long)snap.cycles, (unsigned long long)snap.misses);
         put("\"lat\":[%.2f,%.2f,%.2f,%.2f],\"exec\":[%.2f,%.2f],",
             snap.lat_last_us, snap.cycles ? snap.lat_min_us : 0.0f, snap.lat_max_us,
             snap.lat_mean_us, snap.exec_last_us, snap.exec_max_us);
-        put("\"hold\":%u,\"backend\":%u,\"filter\":%u,\"fhz\":%.1f,\"scale\":%.2f,",
-            snap.arm_hold, snap.arm_backend, snap.filter_on, snap.filter_hz, snap.scale);
+        if (up) {
+            put("\"driver\":true,\"hold\":%u,\"backend\":%u,", arm.hold, arm.backend);
+        } else {
+            put("\"driver\":false,\"hold\":null,\"backend\":null,");
+        }
+        put("\"filter\":%u,\"fhz\":%.1f,\"scale\":%.2f,", snap.filter_on, snap.filter_hz, snap.scale);
         put("\"nogo\":{");
         put_vec("c", snap.nogo_center, 3);
         put(",\"r\":%.1f,\"on\":%u,\"ev\":%llu},", snap.nogo_radius, snap.nogo_active,

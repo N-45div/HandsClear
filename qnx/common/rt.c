@@ -33,7 +33,8 @@ int sb_set_prio(int policy, int prio)
 void sb_seq_write_begin(volatile uint32_t *seq)
 {
     uint32_t s = __atomic_load_n(seq, __ATOMIC_RELAXED);
-    __atomic_store_n(seq, s + 1, __ATOMIC_RELAXED);
+    /* A replacement writer may inherit an unfinished (odd) sequence. */
+    __atomic_store_n(seq, s + 1u + (s & 1u), __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_RELEASE);
 }
 

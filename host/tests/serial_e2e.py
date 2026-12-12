@@ -1,129 +1,172 @@
-"""serial_e2e.py - whole-chain test with no hardware.
+"""Check the serial stack against the running fw_sim --pty board from WSL.
 
-    fw_sim --pty (the real ESP32 firmware on a fake board)
-      <-> QEMU COM2 <-> /dev/ser2 <-> devarm -s /dev/ser2 <-> armctl, safetymon
-
-Moves the fake joysticks, presses the fake E-stop and buttons, freezes the
-board, and checks what the QNX stack reports over telemetry.
-
-    ./fw_sim --pty > /tmp/pty.txt &                        (firmware/test)
-    ARM_SERIAL=$(cat /tmp/pty.txt) host/scripts/vm-start.sh
     host/scripts/deploy.sh
-    ssh root@172.31.1.246 'DEVARM_ARGS="-s /dev/ser2" /data/surgbot/surgbot-start.sh'
+    ssh root@172.31.1.246 'DEVARM_ARGS="-s /dev/ser2 -i 2 -o 0,45,-142 -g 70,105" /data/surgbot/surgbot-start.sh'
     python3 host/tests/serial_e2e.py
 
-Linux/WSL only; stop the dashboard server first (this needs UDP port 5005).
+Requires UDP 5005 and exclusive use of the fake inputs. Only the target
+controller is faulted. The firmware keeps running throughout.
 """
-import json, math, os, signal, socket, subprocess, time
+import json
+from pathlib import Path
+import socket
+import time
 
+TARGET = "172.31.1.246"
+JOY = Path("/tmp/fw_sim_joy")
+SWITCH = Path("/tmp/fw_sim_estop")
+ESTOP, SAFETY, LINK, REARM = 1, 2, 4, 8
 rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 rx.bind(("172.31.1.1", 5005))
-fails = 0
+rx.settimeout(3)
 
 
-def latest():
-    rx.setblocking(False)
-    d = None
-    try:
-        while True:
-            d = rx.recv(65535)
-    except BlockingIOError:
-        pass
-    rx.setblocking(True)
-    rx.settimeout(3)
-    return json.loads(d or rx.recv(65535))["ctl"]
+def command(word):
+    rx.sendto(word.encode("ascii"), (TARGET, 5006))
 
 
 def joy(ax=0, ay=0, bx=0, by=0, a=0, b=0):
-    with open("/tmp/fw_sim_joy", "w") as f:
-        f.write(f"{ax} {ay} {bx} {by} {a} {b}\n")
+    JOY.write_text(f"{ax} {ay} {bx} {by} {a} {b}\n")
 
 
-def check(ok, what, extra=""):
-    global fails
-    print(("ok    " if ok else "FAIL  ") + what + (f"   [{extra}]" if extra else ""), flush=True)
-    fails += 0 if ok else 1
+def check(ok, what):
+    if not ok:
+        raise RuntimeError(what)
+    print("ok    " + what, flush=True)
 
 
-def fmt(c):
-    return "hold=%d tip=(%.0f,%.0f,%.0f) q=%s" % (
-        c["hold"], *c["tipm"], [round(math.degrees(v), 1) for v in c["qm"]])
+def receive():
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        data, peer = rx.recvfrom(65535)
+        if peer[0] != TARGET:
+            continue
+        c = json.loads(data)["ctl"]
+        if not c.get("driver") or c["backend"] != 1:
+            raise RuntimeError("serial driver unavailable")
+        return c
+    raise TimeoutError("no telemetry from target")
 
 
-joy()
-if os.path.exists("/tmp/fw_sim_estop"):
-    os.remove("/tmp/fw_sim_estop")
-time.sleep(1.5)
-c = latest()
-check(c["backend"] == 1, "devarm reports the serial backend")
-for _ in range(20):                      # wait out safety holds from VM hiccups
-    c = latest()
-    if c["hold"] == 0:
-        break
-    time.sleep(0.5)
-check(c["hold"] == 0, "arm released, board link healthy", fmt(c))
+def until(condition, what, timeout=5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        c = receive()
+        if condition(c):
+            print("ok    " + what, flush=True)
+            return c
+    raise RuntimeError(f"{what} (last hold {c['hold']}, controller {c['pid']})")
 
-# --- stick A up: hand forward -> tip moves +x
-x0 = c["tipm"][0]
-joy(ay=500)
-time.sleep(1.0)
-joy()
-time.sleep(0.5)
-c = latest()
-check(c["tipm"][0] > x0 + 10, "stick A up drives the tip forward through QNX", f"x {x0:.0f} -> {c['tipm'][0]:.0f}")
 
-# --- stick B up: tip up
-z0 = c["tipm"][2]
-joy(by=1000)
-time.sleep(1.5)
-joy()
-time.sleep(0.5)
-c = latest()
-check(c["tipm"][2] > z0 + 5, "stick B up raises the tip", f"z {z0:.0f} -> {c['tipm'][2]:.0f}")
+def watch(duration, mask, pose=None):
+    """Check every sample, including the grip, while the hold is in force."""
+    end = time.monotonic() + duration
+    while True:
+        c = receive()
+        if c["hold"] != mask:
+            raise RuntimeError(f"expected hold {mask}, got {c['hold']}")
+        if pose and (pose["qm"] != c["qm"] or pose["grip"] != c["grip"]):
+            raise RuntimeError("pose changed while held")
+        if time.monotonic() >= end:
+            return c
 
-# --- clutch: hold A button, move stick, nothing moves
-p0 = c["tipm"]
-joy(ay=-1000, a=1)
-time.sleep(1.5)
-c = latest()
-joy()
-moved = max(abs(a - b) for a, b in zip(p0, c["tipm"]))
-check(moved < 2, "clutch (button A) held: stick does not move the arm", f"moved {moved:.1f} mm")
-time.sleep(0.5)
 
-# --- E-stop
-open("/tmp/fw_sim_estop", "w").close()
-time.sleep(0.3)
-c = latest()
-p0 = c["tipm"]
-check(c["hold"] & 1, "E-stop pressed -> QNX sees SB_HOLD_ESTOP", fmt(c))
-joy(ay=1000)
-time.sleep(1.0)
-joy()
-c = latest()
-moved = max(abs(a - b) for a, b in zip(p0, c["tipm"]))
-check(moved < 1, "stick ignored while E-stopped", f"moved {moved:.1f} mm")
-os.remove("/tmp/fw_sim_estop")
-time.sleep(0.5)
-c = latest()
-check(c["hold"] & 1, "switch released: still latched (needs the surgeon)", fmt(c))
-joy(b=1)
-time.sleep(0.3)
-joy()
-time.sleep(1.0)
-c = latest()
-check(not (c["hold"] & 1), "button B -> devarm sends R -> E-stop hold cleared", fmt(c))
+def rearm(tilt=0):
+    joy()
+    still = watch(0.55, REARM)
+    joy(b=1, bx=tilt)
+    until(lambda c: c["hold"] == 0, "neutral then fresh B re-arms")
+    watch(0.12, 0, still)
+    joy()
+    return watch(0.15, 0, still)
 
-# --- link loss: freeze the board process
-pid = int(subprocess.check_output(["pgrep", "-f", "fw_sim_pty"]).split()[0])
-os.kill(pid, signal.SIGSTOP)
-time.sleep(0.6)
-c = latest()
-check(c["hold"] & 4, "board goes silent -> SB_HOLD_LINK", fmt(c))
-os.kill(pid, signal.SIGCONT)
-time.sleep(1.5)
-c = latest()
-check(not (c["hold"] & 4), "board back -> link hold clears", fmt(c))
 
-joy()
-print("SERIAL E2E " + ("FAILED" if fails else "passed"))
+def run():
+    joy()
+    until(lambda c: c["hold"] == REARM and c["pid"], "serial starts held for a human")
+    command("rearm")
+    watch(0.3, REARM)
+    c = rearm(200)
+
+    # Move towards the middle of the workspace on repeated runs.
+    direction = 1 if c["tipm"][0] < 130 else -1
+    joy(ay=500 * direction)
+    watch(0.9, 0)
+    joy()
+    moved = watch(0.4, 0)
+    check((moved["tipm"][0] - c["tipm"][0]) * direction > 8, "A moves the tip along X")
+    direction = 1 if moved["tipm"][2] < 170 else -1
+    joy(by=700 * direction)
+    watch(0.6, 0)
+    joy()
+    c = watch(0.4, 0)
+    check((c["tipm"][2] - moved["tipm"][2]) * direction > 5, "B moves the tip along Z")
+    joy(a=1)
+    watch(0.12, 0)
+    joy(ay=-1000, a=1)
+    watch(0.6, 0, c)
+    joy(a=1)
+    watch(0.12, 0)
+    joy()
+    watch(0.2, 0, c)
+    print("ok    clutch holds the pose")
+
+    # A press that spans a controller crash cannot release the replacement.
+    joy(b=1)
+    watch(0.2, 0)
+    command("crash")
+    until(lambda f: f["hold"] & REARM, "controller fault latches REARM")
+    frozen = until(lambda f: f["pid"] not in (0, c["pid"]) and f["hold"] == REARM,
+                   "new controller exchanges while held")
+    watch(0.6, REARM, frozen)
+    print("ok    B held since before the fault is refused")
+    joy(ay=600, bx=-700)
+    watch(0.5, REARM, frozen)
+    joy(ay=600, b=1)
+    watch(0.25, REARM, frozen)
+    print("ok    deflected press refused and no grip drift")
+    rearm()
+
+    # The board watchdog can be exercised without signalling the WSL process.
+    # The driver sends an immediate H, then periodic traffic stops with armctl.
+    command("hang 2000")
+    until(lambda f: f["hold"] & LINK and f["hold"] & REARM, "board link watchdog seen by QNX")
+    until(lambda f: f["hold"] == REARM and f["pid"] not in (0, frozen["pid"]),
+          "link and controller restored, still held")
+    rearm()
+
+    SWITCH.touch(exist_ok=False)
+    try:
+        frozen = until(lambda f: f["hold"] == ESTOP | REARM, "switch latches E-stop and REARM")
+        joy(ay=1000, bx=900, b=1)
+        watch(0.45, ESTOP | REARM, frozen)
+    finally:
+        SWITCH.unlink()
+    command("resume")
+    watch(0.45, ESTOP | REARM, frozen)
+    print("ok    held B and remote resume cannot reset the board")
+    joy()
+    watch(0.2, ESTOP | REARM, frozen)
+    joy(b=1)
+    until(lambda f: f["hold"] == REARM, "first press resets the board only")
+    watch(0.5, REARM, frozen)
+    rearm()
+
+    command("estop")
+    frozen = until(lambda f: f["hold"] == ESTOP | REARM, "software E-stop on serial")
+    command("resume")
+    watch(0.25, ESTOP | REARM, frozen)
+    joy(b=1)
+    until(lambda f: f["hold"] == REARM, "fresh B clears software E-stop only")
+    rearm()
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    except (RuntimeError, OSError) as error:
+        raise SystemExit(f"SERIAL E2E FAILED: {error}") from error
+    finally:
+        joy()
+        rx.close()
+    print("SERIAL E2E passed")

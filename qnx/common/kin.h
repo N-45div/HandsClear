@@ -47,4 +47,10 @@ void sb_lpf_step(sb_lpf3_t *f, const float in[3], float out[3]);
  * Returns 1 if p was moved. */
 int sb_nogo_apply(const float center[3], float radius, float p[3]);
 
+/* One control period. q is the previous command on entry, tip is FK(q)
+ * on return. excess is the unreachable part of the hand target. */
+int sb_tip_step(const sb_geom_t *g, const float center[3], float radius,
+                const float target[3], float step, float joint_step,
+                float q[SB_NJ], float tip[3], float excess[3]);
+
 #endif

@@ -12,7 +12,7 @@
  * armctl <-> devarm talk through devctl() on /dev/surgarm (QNX message
  * passing, so devarm runs at armctl's priority while serving it).
  * armctl -> safetymon heartbeats are QNX pulses.
- * Statistics for the dashboard live in POSIX shared memory (/surgbot).
+ * Statistics for the dashboard live in POSIX shared memory.
  * Events are logged to slogger2 and to the kernel trace (log.c).
  */
 #ifndef SURGBOT_H
@@ -26,7 +26,7 @@
 #include <sys/slog2.h>
 #endif   /* the pure-C tests (make check) also build on the host */
 
-#define SB_SHM_NAME     "/surgbot"
+#define SB_SHM_NAME     "/surgbot-v4"
 #define SB_SAFETY_NAME  "surgbot_safety"
 #define SB_ARM_PATH     "/dev/surgarm"
 
@@ -64,6 +64,7 @@ typedef struct {
 #define SB_HOLD_ESTOP   0x1u   /* operator emergency stop */
 #define SB_HOLD_SAFETY  0x2u   /* safety monitor */
 #define SB_HOLD_LINK    0x4u   /* lost link to the arm hardware */
+#define SB_HOLD_REARM   0x8u   /* only devarm can accept a human re-arm */
 
 #define SB_BACKEND_SIM     0u
 #define SB_BACKEND_SERIAL  1u
@@ -79,7 +80,8 @@ typedef struct {
     uint32_t    hold;
     uint32_t    backend;
     uint32_t    link_age_us;
-    uint32_t    reserved;
+    pid_t       ctl_pid;
+    pid_t       safety_pid;
 } sb_arm_state_t;
 
 typedef union {
@@ -91,6 +93,7 @@ typedef union {
 #define DCMD_SB_GETSTATE  __DIOF (_DCMD_MISC, 0x52, sb_arm_state_t)
 #define DCMD_SB_HOLD      __DIOT (_DCMD_MISC, 0x53, uint32_t)
 #define DCMD_SB_RELEASE   __DIOT (_DCMD_MISC, 0x54, uint32_t)
+#define DCMD_SB_ALIVE     __DIOF (_DCMD_MISC, 0x55, uint32_t)
 
 /* ---- pulse codes ---- */
 #define SB_PULSE_TICK       (_PULSE_CODE_MINAVAIL + 1)
@@ -102,7 +105,7 @@ typedef union {
 
 /* ---- shared memory ---- */
 #define SB_MAGIC      0x53424f54u   /* "SBOT" */
-#define SB_VERSION    3u
+#define SB_VERSION    4u
 #define SB_MISS_WIN   128u   /* safetymon deadline-miss window, periods */
 #define SB_LAT_BINS   12
 #define SB_RING       1024
@@ -162,7 +165,7 @@ typedef struct {
     float       hb_gap_last_us, hb_gap_max_us;
     uint32_t    faults, restarts;
     float       last_detect_ms;      /* last heartbeat -> arm held */
-    float       last_recover_ms;     /* arm held -> arm released */
+    float       last_recover_ms;     /* fault -> healthy controller */
     char        last_fault[64];
     uint32_t    miss_win_missed;     /* missed periods in the last SB_MISS_WIN */
     uint32_t    miss_win_limit;      /* more than this -> hold */
@@ -179,6 +182,10 @@ typedef struct {
     volatile int32_t  cmd_filter_on;
     volatile int32_t  cmd_scale_pct;
     volatile uint32_t cmd_reset_seq;    /* increment to reset statistics */
+
+    /* The simulated plant survives a driver crash, like the board. */
+    uint32_t    sim_seq;
+    sb_joints_t sim_pose[2];
 } sb_shm_t;
 
 /* shm.c */

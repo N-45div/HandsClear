@@ -11,7 +11,7 @@
  *         still runs but can no longer keep its timing, e.g. CPU starvation), or
  *       * the kernel reports the controller's connection gone (crash):
  *         QNX delivers _PULSE_CODE_DISCONNECT the moment the process dies
- *   - releases the arm only after SB_HEALTHY_BEATS consecutive on-time beats
+ *   - clears SAFETY (never REARM) only after SB_HEALTHY_BEATS consecutive on-time beats
  *     with the miss rate back under the limit
  *
  * Who watches the watchdog: the release is a lease held by this process's
@@ -26,6 +26,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,9 @@
 #include "surgbot.h"
 
 #define SB_HEALTHY_BEATS  50
+#define ALIVE_NS          50000000ull
+#define HUNG_NS           1000000000ull
+#define STARTUP_NS        12000000000ull
 
 extern char **environ;
 
@@ -54,6 +58,7 @@ static int arm_fd = -1;
 static uint32_t state = SB_SAFE_STARTING;
 static uint64_t last_hb_ns, fault_ns;
 static uint32_t healthy;
+static int hold_pending = 1;
 static uint64_t window_ns = 3000000ull;
 static uint32_t miss_limit = 12;
 
@@ -106,7 +111,7 @@ static void publish(void)
     sb_seq_write_end(&shm->safe_seq);
 }
 
-static int arm_ctl(int dcmd, uint32_t mask)
+static int arm_ctl(int dcmd, uint32_t *mask)
 {
     if (arm_fd == -1) {
         /* Close-on-exec: this connection carries the safety lease (devarm
@@ -117,35 +122,45 @@ static int arm_ctl(int dcmd, uint32_t mask)
             return -1;
         }
     }
-    int rc = devctl(arm_fd, dcmd, &mask, sizeof(mask), NULL);
-    if (rc != EOK) {
-        sb_log(SLOG2_ERROR, "devctl on %s failed: %s", SB_ARM_PATH, strerror(rc));
+    int rc = devctl(arm_fd, dcmd, mask, sizeof(*mask), NULL);
+    if (rc == EOK) {
+        return 0;
+    }
+    /* A refused request leaves the connection and its lease intact. */
+    if (rc != EPERM && rc != EBUSY && rc != EINVAL) {
         close(arm_fd);
         arm_fd = -1;
-        return -1;
     }
-    return 0;
+    return -1;
+}
+
+static void request_hold(void)
+{
+    uint32_t mask = SB_HOLD_SAFETY | SB_HOLD_REARM;
+    hold_pending = arm_ctl(DCMD_SB_HOLD, &mask) != 0;
+    healthy = 0;
 }
 
 static void fault(const char *why, uint64_t now)
 {
+    healthy = 0;
     if (state == SB_SAFE_HOLDING) {
         return;
     }
-    arm_ctl(DCMD_SB_HOLD, SB_HOLD_SAFETY);   /* act first, log after */
+    request_hold();
     fault_ns = now;
-    healthy = 0;
     state = SB_SAFE_HOLDING;
 
     float detect_ms = last_hb_ns ? (float)(now - last_hb_ns) / 1e6f : 0.0f;
     sb_seq_write_begin(&shm->safe_seq);
     shm->faults++;
     shm->last_detect_ms = detect_ms;
+    shm->last_recover_ms = 0;
     snprintf(shm->last_fault, sizeof(shm->last_fault), "%s", why);
     shm->safe_state = state;
     sb_seq_write_end(&shm->safe_seq);
 
-    sb_log(SLOG2_WARNING, "FAULT '%s' - arm held %.3f ms after last heartbeat", why, detect_ms);
+    sb_log_rt(SLOG2_WARNING, "FAULT '%s' - %s", why, hold_pending ? "hold pending" : "arm held");
 }
 
 static void on_heartbeat(uint64_t now, uint32_t idx)
@@ -177,18 +192,24 @@ static void on_heartbeat(uint64_t now, uint32_t idx)
         }
         return;
     }
-    healthy = (gap != 0 && gap <= window_ns && missed >= 0 && !rate_bad) ? healthy + 1 : 0;
-    if (healthy >= SB_HEALTHY_BEATS && arm_ctl(DCMD_SB_RELEASE, SB_HOLD_SAFETY) == 0) {
-        if (state == SB_SAFE_HOLDING) {
-            float rec = (float)(now - fault_ns) / 1e6f;
-            shm->last_recover_ms = rec;
-            sb_log(SLOG2_INFO, "controller healthy again, arm released after %.1f ms", rec);
-        } else {
-            sb_log(SLOG2_INFO, "controller healthy, arm released");
-        }
-        state = SB_SAFE_RUNNING;
-        publish();
+    if (hold_pending) {
+        return;
     }
+    healthy = (gap != 0 && gap <= window_ns && missed >= 0 && !rate_bad) ? healthy + 1 : 0;
+    if (healthy < SB_HEALTHY_BEATS) {
+        return;
+    }
+    uint32_t mask = SB_HOLD_SAFETY;
+    if (arm_ctl(DCMD_SB_RELEASE, &mask) != 0) {
+        request_hold();
+        return;
+    }
+    if (state == SB_SAFE_HOLDING) {
+        shm->last_recover_ms = (float)(now - fault_ns) / 1e6f;
+    }
+    sb_log_rt(SLOG2_INFO, "controller healthy, SAFETY released");
+    state = SB_SAFE_RUNNING;
+    publish();
 }
 
 static pid_t spawn_ctl(char **argv)
@@ -239,11 +260,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    /* Make sure the arm is held until a controller proves healthy. */
-    for (int i = 0; i < 50 && arm_ctl(DCMD_SB_HOLD, SB_HOLD_SAFETY) != 0; i++) {
-        usleep(100000);
-    }
-
+    request_hold();
     sb_seq_write_begin(&shm->safe_seq);
     shm->safe_pid = getpid();
     shm->safe_state = state;
@@ -255,7 +272,9 @@ int main(int argc, char **argv)
     shm->window_us = (uint32_t)(window_ns / 1000);
     sb_seq_write_end(&shm->safe_seq);
 
-    pid_t child = ctl_argv ? spawn_ctl(ctl_argv) : -1;
+    pid_t child = -1;
+    int hb_scoid = -1;
+    uint64_t spawned = 0, retry_at = 0, next_alive = 0;
     sb_log(SLOG2_INFO, "watching '%s', window %llu us, miss limit %u/%u, restart %s",
            SB_SAFETY_NAME, (unsigned long long)(window_ns / 1000), miss_limit, SB_MISS_WIN,
            restart ? "on" : "off");
@@ -263,28 +282,67 @@ int main(int argc, char **argv)
     uint32_t reset_seen = shm->cmd_reset_seq;
     sm_msg_t msg;
     for (;;) {
-        uint64_t timeout = window_ns;
+        uint64_t now = sb_now_ns();
+        if (hold_pending) {
+            request_hold();       /* retry on every pass, even without a heartbeat */
+        }
+        if (now >= next_alive) {
+            uint32_t mask = 0;
+            next_alive = now + ALIVE_NS;
+            if (arm_ctl(DCMD_SB_ALIVE, &mask) != 0) {
+                fault("arm driver unavailable", now);
+                hold_pending = 1;
+            } else if ((mask & SB_HOLD_SAFETY) && state == SB_SAFE_RUNNING) {
+                fault("driver reported SAFETY hold", now);
+            } else if (!(mask & SB_HOLD_SAFETY) && state != SB_SAFE_RUNNING) {
+                request_hold();
+            }
+        }
+        if (ctl_argv && child < 0 && now >= retry_at) {
+            child = spawn_ctl(ctl_argv);
+            if (child < 0) {
+                fault("controller spawn failed", now);
+                retry_at = now + HUNG_NS;
+            } else {
+                if (spawned) shm->restarts++;
+                spawned = sb_now_ns();
+            }
+        }
+
+        uint64_t timeout = window_ns < ALIVE_NS ? window_ns : ALIVE_NS;
         TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, &timeout, NULL);
         int rcvid = MsgReceive(att->chid, &msg, sizeof(msg), NULL);
-        uint64_t now = sb_now_ns();
+        now = sb_now_ns();
+        if (state == SB_SAFE_RUNNING && now - last_hb_ns > window_ns) {
+            fault("heartbeat lost (controller late or hung)", now);
+        }
 
         if (rcvid == -1) {
-            if (errno == ETIMEDOUT) {
-                if (state == SB_SAFE_RUNNING) {
-                    fault("heartbeat lost (controller late or hung)", now);
-                }
-            } else if (errno != EINTR) {
+            if (errno != ETIMEDOUT && errno != EINTR) {
                 perror("safetymon: MsgReceive");
             }
         } else if (rcvid == 0) {
             switch (msg.pulse.code) {
             case SB_PULSE_HEARTBEAT:
-                on_heartbeat(now, (uint32_t)msg.pulse.value.sival_int);
+                /* Do not credit a replacement with the old child's queued pulses. */
+                if (hb_scoid == -1) {
+                    struct _client_info info;
+                    if (ConnectClientInfo(msg.pulse.scoid, &info, 0) == -1 ||
+                        (ctl_argv && info.pid != child)) {
+                        break;
+                    }
+                    hb_scoid = msg.pulse.scoid;
+                }
+                if (msg.pulse.scoid == hb_scoid) {
+                    on_heartbeat(now, (uint32_t)msg.pulse.value.sival_int);
+                }
                 break;
             case _PULSE_CODE_DISCONNECT:
                 ConnectDetach(msg.pulse.scoid);
-                if (state == SB_SAFE_RUNNING) {
+                if (msg.pulse.scoid == hb_scoid) {
+                    hb_scoid = -1;
                     fault("controller died (kernel disconnect)", now);
+                    mw_reset();
                 }
                 break;
             default:
@@ -299,17 +357,19 @@ int main(int argc, char **argv)
         /* Reap and restart a dead controller. */
         if (child > 0) {
             int status;
-            if (waitpid(child, &status, WNOHANG) == child) {
-                if (state == SB_SAFE_RUNNING) {
-                    fault("controller exited", now);
-                }
+            pid_t done = waitpid(child, &status, WNOHANG);
+            if (done == child && (WIFEXITED(status) || WIFSIGNALED(status))) {
+                fault("controller exited", now);
                 child = -1;
+                hb_scoid = -1;
                 last_hb_ns = 0;
-                mw_reset();       /* new controller, new timer index */
-                if (restart && ctl_argv) {
-                    child = spawn_ctl(ctl_argv);
-                    shm->restarts++;
-                }
+                mw_reset();
+                if (!restart) ctl_argv = NULL;
+            } else if (done == 0 && (last_hb_ns ? now - last_hb_ns >= HUNG_NS
+                                                 : now - spawned >= STARTUP_NS)) {
+                /* Only our still-unreaped child. Never trust a PID from shm. */
+                fault("controller unresponsive", now);
+                kill(child, SIGKILL);
             }
         }
 

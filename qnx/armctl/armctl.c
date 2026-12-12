@@ -12,7 +12,9 @@
  *   4. heartbeat pulse to the safety monitor (only if step 2 worked)
  *   5. publish statistics to shared memory for the dashboard
  *
- * Usage: armctl [-p prio] [-f filter_hz] [-N] [-z x,y,z,r]
+ * Usage: armctl [-p prio] [-f filter_hz] [-N] [-S] [-V mm/s] [-z x,y,z,r]
+ *   -S  standalone test without safetymon (devarm -n)
+ *   -V  maximum tip speed, mm/s
  *   -N  do not request TIMER_PRECISE (timer with the default tolerance, for comparison)
  *   -z  no-go zone centre and radius in mm
  */
@@ -75,28 +77,64 @@ int main(int argc, char **argv)
 {
     int prio = SB_PRIO_CONTROL;
     double filter_hz = 4.0;
-    int want_precise = 1;
+    int want_precise = 1, standalone = 0;
+    float vmax = 120.0f;
     float nogo_c[3] = { 110.0f, 22.0f, 36.0f };
     float nogo_r = 8.0f;
 
     int opt;
-    while ((opt = getopt(argc, argv, "p:f:Nz:")) != -1) {
+    while ((opt = getopt(argc, argv, "p:f:NSV:z:")) != -1) {
         switch (opt) {
         case 'p': prio = atoi(optarg); break;
         case 'f': filter_hz = atof(optarg); break;
         case 'N': want_precise = 0; break;
+        case 'S': standalone = 1; break;
+        case 'V': {
+            char *end;
+            vmax = strtof(optarg, &end);
+            if (*end || !(vmax > 0) || !isfinite(vmax)) {
+                fprintf(stderr, "armctl: -V expects a positive speed in mm/s\n");
+                return 1;
+            }
+            break;
+        }
         case 'z':
-            if (sscanf(optarg, "%f,%f,%f,%f", &nogo_c[0], &nogo_c[1], &nogo_c[2], &nogo_r) != 4) {
+            if (sscanf(optarg, "%f,%f,%f,%f", &nogo_c[0], &nogo_c[1], &nogo_c[2], &nogo_r) != 4 ||
+                !isfinite(nogo_c[0]) || !isfinite(nogo_c[1]) || !isfinite(nogo_c[2]) ||
+                !isfinite(nogo_r) || nogo_r < 0) {
                 fprintf(stderr, "armctl: -z expects x,y,z,r\n");
                 return 1;
             }
             break;
         default:
-            fprintf(stderr, "usage: %s [-p prio] [-f filter_hz] [-N] [-z x,y,z,r]\n", argv[0]);
+            fprintf(stderr, "usage: %s [-p prio] [-f filter_hz] [-N] [-S] [-V mm/s] [-z x,y,z,r]\n", argv[0]);
             return 1;
         }
     }
 
+    /* A competing controller must leave the shared stats and the monitor
+     * alone. Claim the stream with a valid, stationary first command. */
+    int fd = open_arm();
+    if (fd == -1) {
+        return 1;
+    }
+    sb_arm_state_t st;
+    int rc = devctl(fd, DCMD_SB_GETSTATE, &st, sizeof(st), NULL);
+    if (rc == EOK) {
+        sb_arm_xchg_t first = { 0 };
+        first.cmd.cmd = st.meas;
+        rc = devctl(fd, DCMD_SB_XCHG, &first, sizeof(first), NULL);
+        st = first.state;
+    }
+    if (rc != EOK) {
+        fprintf(stderr, "armctl: cannot claim %s: %s\n", SB_ARM_PATH, strerror(rc));
+        return 2;
+    }
+    int safety_coid = standalone ? -1 : open_safety(20);
+    if (!standalone && safety_coid == -1) {
+        fprintf(stderr, "armctl: safety monitor not found\n");
+        return 3;
+    }
     sb_log_init("armctl");
     sb_thread_name("control-1khz");
 
@@ -113,25 +151,10 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    int fd = open_arm();
-    if (fd == -1) {
-        return 1;
-    }
-    int safety_coid = open_safety(20);
-    if (safety_coid == -1) {
-        sb_log(SLOG2_WARNING, "safety monitor not found, running without heartbeats");
-    }
-
     sb_geom_t geom;
     sb_geom_default(&geom);
 
-    /* Bumpless start: anchor to wherever the arm is now. */
-    sb_arm_state_t st;
-    int rc = devctl(fd, DCMD_SB_GETSTATE, &st, sizeof(st), NULL);
-    if (rc != EOK) {
-        fprintf(stderr, "armctl: GETSTATE failed: %s\n", strerror(rc));
-        return 1;
-    }
+    /* Anchor to the pose returned by the first exchange. */
     sb_joints_t qcmd = st.meas;
     float tip_ref[3], hand_ref[3], tip_cmd[3], hand_raw[3], tip_meas[3];
     sb_fk(&geom, st.meas.q, tip_ref);
@@ -216,7 +239,7 @@ int main(int argc, char **argv)
     int filter_on = shm->cmd_filter_on;
     int scale_pct = shm->cmd_scale_pct > 0 ? shm->cmd_scale_pct : 20;
     uint32_t reset_seen = shm->cmd_reset_seq;
-    uint64_t heartbeat_fail = 0;
+    const float tip_step = vmax * (float)(SB_PERIOD_NS * 1e-9);
     int xchg_fail = 0;
     const float vstep = JOINT_VMAX * (float)(SB_PERIOD_NS * 1e-9);
 
@@ -300,53 +323,26 @@ int main(int argc, char **argv)
                 sb_lpf_reset(&lpf, target);   /* bumpless if switched back on */
             }
 
-            uint32_t clamped = (uint32_t)sb_nogo_apply(nogo_c, nogo_r, p);
-            if (clamped && !nogo_active) {
+            float excess[3];
+            uint32_t contact = sb_tip_step(&geom, nogo_c, nogo_r, p, tip_step, vstep,
+                                            qcmd.q, tip_cmd, excess);
+            if (contact && !nogo_active) {
                 nogo_events++;
             }
-            nogo_active = clamped;
-            memcpy(tip_cmd, p, sizeof(tip_cmd));
-
-            float qdes[SB_NJ];
-            if (sb_ik(&geom, p, qdes)) {
-                /* Out of reach: slide the hand anchor so the target stays at
-                 * the workspace edge. Otherwise joystick motion past the edge
-                 * piles up and the arm ignores the stick on the way back. */
-                float reach[3];
-                sb_fk(&geom, qdes, reach);
-                for (int i = 0; i < 3; i++) {
-                    hand_ref[i] += (p[i] - reach[i]) / scale;
-                }
-            }
-            for (int i = 0; i < SB_NJ; i++) {
-                float d = qdes[i] - qcmd.q[i];
-                if (d > vstep) d = vstep;
-                if (d < -vstep) d = -vstep;
-                qcmd.q[i] += d;
+            nogo_active = contact;
+            /* Do not accumulate stick travel beyond the reachable workspace. */
+            for (int i = 0; i < 3; i++) {
+                hand_ref[i] += excess[i] / scale;
             }
             qcmd.grip = st.input.grip < 0.0f ? 0.0f : (st.input.grip > 1.0f ? 1.0f : st.input.grip);
         }
 
         /* ---- 3. heartbeat to the safety monitor ---- */
-        if (xchg_fail != 0) {
-            /* No exchange with the arm, no heartbeat: let the monitor see it. */
-        } else if (safety_coid != -1) {
-            if (MsgSendPulse(safety_coid, SB_PRIO_SAFETY, SB_PULSE_HEARTBEAT,
-                             (int)(uint32_t)n)   /* timer period index */ == -1) {
-                if (errno == EBADF) {
-                    /* The monitor's channel is gone: it died. devarm has
-                     * already put the safety hold back (its lease). A
-                     * controller does not carry on unsupervised; leaving also
-                     * frees the arm for the controller a new monitor starts. */
-                    sb_log(SLOG2_ERROR, "safety monitor is gone: exiting");
-                    return 3;
-                }
-                ConnectDetach(safety_coid);
-                safety_coid = -1;
-                heartbeat_fail++;
-            }
-        } else if ((cycles % 1000) == 0) {
-            safety_coid = open_safety(1);
+        if (!xchg_fail && !standalone &&
+            MsgSendPulse(safety_coid, SB_PRIO_SAFETY, SB_PULSE_HEARTBEAT,
+                         (int)(uint32_t)n) == -1 && errno != EAGAIN) {
+            sb_log_rt(SLOG2_ERROR, "heartbeat failed: exiting");
+            return 3;
         }
 
         /* ---- 4. statistics ---- */

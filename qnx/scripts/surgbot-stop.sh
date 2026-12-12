@@ -2,7 +2,15 @@
 # Runs ON the QNX target: stop every SurgBot process.
 # safetymon goes first so it does not restart the controller.
 for p in safetymon armctl telemetry aiload devarm vcpu_spin; do
-    slay -Q -f $p 2>/dev/null
+    slay -Q -f -s SIGKILL "$p" 2>/dev/null
+    i=0
+    while [ -n "$(slay -p -f "$p" 2>/dev/null)" ]; do
+        if [ "$i" -ge 100 ]; then
+            echo "Still waiting for $p. Keeping shared memory." >&2
+            exit 1
+        fi
+        sleep 0.05
+        i=$((i + 1))
+    done
 done
-rm -f /dev/shmem/surgbot
-exit 0
+rm -f /dev/shmem/surgbot-v4

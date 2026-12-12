@@ -30,6 +30,29 @@ static float dist3(const float a[3], const float b[3])
                  (a[2] - b[2]) * (a[2] - b[2]));
 }
 
+/* Drive the same rate limiter and IK as armctl, then check FK independently. */
+static int path(const sb_geom_t *g, const float center[3], float offset, int jump, int deep)
+{
+    float start[3] = { center[0] - 20, center[1] + offset, center[2] };
+    float q[SB_NJ], prev[3], goal[3];
+    if (sb_ik(g, start, q)) return 0;
+    sb_fk(g, q, prev);
+    int hit = 0;
+    for (int k = 0; k < 1600; k++) {
+        goal[0] = deep ? center[0] : jump ? center[0] + 20 : start[0] + fminf(40, k * 0.05f);
+        goal[1] = start[1];
+        goal[2] = start[2];
+        float tip[3], excess[3], fk[3];
+        hit |= sb_tip_step(g, center, 8, goal, 0.12f, 0.004f, q, tip, excess);
+        sb_fk(g, q, fk);
+        if (!(dist3(fk, center) >= 7.9f && dist3(prev, fk) <= 0.1201f &&
+              dist3(tip, fk) < 0.001f)) return 0;
+        for (int i = 0; i < 3; i++) prev[i] = fk[i];
+    }
+    sb_nogo_apply(center, 8, goal);
+    return hit && dist3(prev, goal) < 0.1f;
+}
+
 int main(void)
 {
     sb_geom_t g;
@@ -108,6 +131,11 @@ int main(void)
     }
     printf("      out-of-reach direction error %.2f deg\n", worst_dir * 180 / M_PI);
     check(worst_dir < DEG(0.5), "out of reach: tip points at the target, no dip");
+
+    check(path(&g, nogo, 0, 0, 0), "straight through centre: command slides around");
+    check(path(&g, nogo, 3, 0, 0), "offset crossing stays outside");
+    check(path(&g, nogo, 0, 0, 1), "deep target stops at boundary");
+    check(path(&g, nogo, 0, 1, 0), "jump to far side cannot cut through sphere");
 
     printf("%s\n", fails ? "KIN TEST FAILED" : "kin test passed");
     return fails ? 1 : 0;

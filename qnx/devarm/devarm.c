@@ -6,6 +6,8 @@
  *   DCMD_SB_GETSTATE  read-only state
  *   DCMD_SB_HOLD      add a hold reason (arm freezes in place)
  *   DCMD_SB_RELEASE   remove a hold reason
+ *   DCMD_SB_ALIVE     monitor check-in, returns current hold reasons
+ * write() accepts "stop" or, for the simulator, "rearm"
  * and read() returns the state as text, so on the target
  *   cat /dev/surgarm
  * shows what the arm is doing with no special tool.
@@ -38,10 +40,7 @@
  *           surgeon's hand, its E-stop becomes SB_HOLD_ESTOP, and a silent
  *           board becomes SB_HOLD_LINK.
  *
- * The arm starts in SB_HOLD_SAFETY: it does not move until the safety
- * monitor has seen a healthy controller and releases the hold (-n disables
- * that, for testing devarm on its own; with -n and no safety monitor there
- * is no release, so no lease either).
+ * Every start and fault needs a human re-arm, even in standalone tests.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -62,7 +61,7 @@
 #include "surgbot.h"
 #include "kin.h"
 #include "lease.h"
-#include "sbproto.h"
+#include "rearm.h"
 
 #define DEG2RAD(x) ((float)((x) * M_PI / 180.0))
 #define RAD2DEG(x) ((float)((x) * 180.0 / M_PI))
@@ -78,6 +77,9 @@ static struct {
     uint32_t    link_age_us;
     uint64_t    t0_ns;
     uint64_t    t_last_ns;
+    uint64_t    alive_ns;
+    int         standalone;
+    sb_shm_t   *sim;
     uint32_t    rng;
     float       tremor_mm;   /* synthetic tremor added to the hand (-T) */
     sb_lease_t  lease;       /* which client connection holds which right */
@@ -131,11 +133,21 @@ static void sim_hand(uint64_t now)
     g.input.seq++;
 }
 
+/* A kill during the copy leaves the previous complete pose selected. */
+static void sim_save(void)
+{
+    uint32_t next = g.sim->sim_seq + 1u;
+    if (!next) next = 2;
+    g.sim->sim_pose[next & 1u] = g.meas;
+    __atomic_store_n(&g.sim->sim_seq, next, __ATOMIC_RELEASE);
+}
+
 static void sim_advance(uint64_t now)
 {
     double dt = (double)(now - g.t_last_ns) * 1e-9;
     g.t_last_ns = now;
-    if (dt <= 0.0) {
+    sim_hand(now);
+    if (g.hold || dt <= 0.0) {
         return;
     }
     if (dt > 0.05) {
@@ -151,14 +163,19 @@ static void sim_advance(uint64_t now)
         g.meas.q[i] += (float)step;
     }
     g.meas.grip += (float)((g.cmd.grip - g.meas.grip) * alpha);
-    sim_hand(now);
+    sim_save();
 }
 
 static void sim_init(void)
 {
-    float tip[3] = { 130.0f, 0.0f, 40.0f };
-    sb_ik(&g.geom, tip, g.meas.q);
-    g.meas.grip = 0.0f;
+    uint32_t seq = __atomic_load_n(&g.sim->sim_seq, __ATOMIC_ACQUIRE);
+    if (seq) {
+        g.meas = g.sim->sim_pose[seq & 1u];
+    } else {
+        float tip[3] = { 130.0f, 0.0f, 40.0f };
+        sb_ik(&g.geom, tip, g.meas.q);
+        sim_save();
+    }
     g.cmd = g.meas;
     sim_hand(g.t0_ns);
 }
@@ -174,7 +191,8 @@ static struct {
     pthread_mutex_t mu;      /* guards the fields written by the rx thread */
     sbp_status_t st;         /* newest S frame */
     uint64_t rx_ns;          /* when it arrived */
-    int      have;
+    sb_board_t board;
+    uint32_t pending;        /* faults between exchanges must survive a clean frame */
     uint32_t rx_frames, rx_bad;
 
     /* calibration: servo angle (deg) = 90 + sign * (joint deg - q90) */
@@ -185,9 +203,8 @@ static struct {
 
     uint64_t tx_ns;
     uint16_t jseq;
-    uint32_t last_frame_seq;
-    uint32_t btn_prev;
-    uint32_t hold_prev;
+    sb_rearm_t rearm;
+    int      pressing;       /* ignore tilt from the re-arm press until B is up */
     float    hand[3];                  /* integrated stick motion, mm */
     float    grip;
 } ser = { .rfd = -1, .wfd = -1, .mu = PTHREAD_MUTEX_INITIALIZER };
@@ -237,8 +254,32 @@ static void ser_send(const char *body)
     n = sbp_finish(buf, n, sizeof buf);
     /* Non-blocking: if the UART buffer is full the line is dropped, and the
      * board's own 100 ms watchdog takes over. Never stall the control loop. */
-    if (n && write(ser.wfd, buf, n) < 0 && errno != EAGAIN) {
-        perror("devarm: serial write");
+    if (n && write(ser.wfd, buf, n) != (ssize_t)n) {
+        sb_log_rt(SLOG2_WARNING, "serial %s not sent", body);
+    }
+}
+
+static void hold_arm(uint32_t mask)
+{
+    if (!mask) {
+        return;
+    }
+    g.hold |= mask | SB_HOLD_REARM;
+    g.cmd = g.meas;
+    sb_lease_hold(&g.lease, mask & SB_HOLD_SAFETY);
+    if (g.backend == SB_BACKEND_SERIAL) {
+        ser_send("H");
+        sb_rearm_reset(&ser.rearm);
+        ser.grip = g.meas.grip;
+    }
+}
+
+static void check_monitor(uint64_t now)
+{
+    if (!g.standalone && !(g.hold & SB_HOLD_SAFETY) &&
+        (!g.alive_ns || now - g.alive_ns > 250000000ull)) {
+        hold_arm(SB_HOLD_SAFETY);
+        sb_log_rt(SLOG2_WARNING, "monitor silent: SAFETY + REARM");
     }
 }
 
@@ -276,13 +317,22 @@ static void *ser_rx_thread(void *arg)
             len = 0;
             overflow = 0;
             sbp_status_t st;
-            if (body > 0 && line[0] == 'S' && sbp_parse_status(line, (size_t)body, &st) == 0) {
-                uint64_t now = sb_now_ns();
+            if (body > 0 && sb_board_parse(line, (size_t)body, &st) == 0) {
                 pthread_mutex_lock(&ser.mu);
-                ser.st = st;
-                ser.rx_ns = now;
-                ser.have = 1;
-                ser.rx_frames++;
+                uint64_t now = sb_now_ns();
+                uint32_t before = ser.board.hold;
+                if (sb_board_frame(&ser.board, &st)) {
+                    if (ser.rx_ns && now - ser.rx_ns > SBP_LINK_MS * 1000000ull) {
+                        ser.board.hold |= SB_HOLD_LINK;
+                    }
+                    ser.st = st;
+                    ser.rx_ns = now;
+                    ser.rx_frames++;
+                }
+                if (ser.board.hold & ~before) {
+                    ser.pending |= ser.board.hold;
+                    ser_send("H");
+                }
                 pthread_mutex_unlock(&ser.mu);
             } else if (body > 0 && line[0] == 'I') {
                 line[body] = '\0';
@@ -328,6 +378,7 @@ static int ser_open(const char *dev, int baud)
         return -1;
     }
     tcflush(ser.rfd, TCIOFLUSH);
+    ser_send("H");
 
     /* The reader runs just below the controller: above telemetry and the AI
      * load, so status frames are never left waiting behind best-effort work. */
@@ -347,49 +398,60 @@ static int ser_open(const char *dev, int baud)
     return 0;
 }
 
-static const char *hold_text(uint32_t h)
+/* Only an exchange may accept a press. Reads can discover a fault. */
+static void ser_update(uint64_t now, int exchange)
 {
-    if (h & SB_HOLD_LINK) return "LINK LOST (no status from the arm board)";
-    if (h & SB_HOLD_ESTOP) return "E-STOP";
-    return "clear";
-}
-
-/* Bring g.meas, g.input and g.board_hold up to date from the newest frame. */
-static void ser_update(uint64_t now)
-{
-    pthread_mutex_lock(&ser.mu);
-    sbp_status_t st = ser.st;
-    uint64_t rx_ns = ser.rx_ns;
-    int have = ser.have;
-    pthread_mutex_unlock(&ser.mu);
-
-    double dt = (double)(now - g.t_last_ns) * 1e-9;
-    g.t_last_ns = now;
-    if (dt < 0.0) dt = 0.0;
-    if (dt > 0.05) dt = 0.05;
-
-    uint64_t age = have ? now - rx_ns : UINT64_MAX;
+    const sbp_status_t st = ser.st;
+    uint64_t age = !ser.board.seen ? UINT64_MAX : now > ser.rx_ns ? now - ser.rx_ns : 0;
     g.link_age_us = age > 4000000000000ull ? UINT32_MAX : (uint32_t)(age / 1000);
-
-    uint32_t bh = 0;
-    if (!have || age > (uint64_t)SBP_LINK_MS * 1000000ull) {
+    uint32_t bh = ser.board.hold | ser.pending;
+    if (age > SBP_LINK_MS * 1000000ull) {
         bh |= SB_HOLD_LINK;
-    } else if (st.flags & (SBP_F_ESTOP | SBP_F_LATCHED)) {
-        bh |= SB_HOLD_ESTOP;
     }
-    if (bh != ser.hold_prev) {
-        sb_log(bh ? SLOG2_WARNING : SLOG2_INFO, "arm board %s", hold_text(bh));
-        ser.hold_prev = bh;
+    if (ser.pending || (bh & ~g.board_hold)) {
+        hold_arm(SB_HOLD_REARM);
     }
-    g.board_hold = bh;
-    if (!have) {
+    ser.pending = 0;
+    if (bh != g.board_hold) {
+        g.board_hold = bh;
+        sb_log_rt(bh ? SLOG2_WARNING : SLOG2_INFO, "board holds 0x%x (total 0x%x)",
+                  bh, bh | g.hold);
+    }
+    float dt = (float)((now - g.t_last_ns) * 1e-9);
+    g.t_last_ns = now;
+    if (dt > 0.05f) dt = 0.05f;
+    if (!ser.board.seen) {
         return;
     }
-
     for (int i = 0; i < SB_NJ; i++) {
         g.meas.q[i] = servo_to_q(i, st.servo[i]);
     }
     g.meas.grip = servo_to_grip(st.servo[3]);
+
+    uint32_t held = g.hold | bh;
+    if (held) {
+        g.cmd = g.meas;
+        ser.grip = g.meas.grip;
+    }
+    if (exchange) {
+        switch (sb_rearm_frame(&ser.rearm, &st, held, g.lease.ctl != NULL)) {
+        case SB_RESET_ESTOP:
+            if (st.flags & SBP_F_LATCHED) {
+                ser_send("R");
+            }
+            g.hold &= ~SB_HOLD_ESTOP;
+            sb_log_rt(SLOG2_INFO, "B pressed: reset E-stop, still held for re-arm");
+            break;
+        case SB_REARM:
+            g.hold &= ~SB_HOLD_REARM;
+            ser.pressing = 1;
+            sb_log_rt(SLOG2_INFO, "B pressed after neutral: re-armed");
+            break;
+        }
+    }
+    if (!(st.btn & SBP_BTN_B)) {
+        ser.pressing = 0;
+    }
 
     /* Joysticks are rate inputs: integrate them into a hand position, which
      * is what armctl's motion scaling, tremor filter and clutch work on.
@@ -399,7 +461,7 @@ static void ser_update(uint64_t now)
     for (int k = 0; k < 4; k++) {
         j[k] = (float)st.joy[k] / 1000.0f * ((ser.joy_invert >> k) & 1 ? -1.0f : 1.0f);
     }
-    if (!(bh & SB_HOLD_LINK)) {
+    if (!held && !ser.pressing) {
         ser.hand[0] += j[1] * HAND_SPEED * (float)dt;
         ser.hand[1] -= j[0] * HAND_SPEED * (float)dt;
         ser.hand[2] += j[3] * HAND_SPEED * (float)dt;
@@ -414,24 +476,10 @@ static void ser_update(uint64_t now)
     }
     g.input.grip = ser.grip;
     g.input.buttons = (st.btn & SBP_BTN_A) ? SB_BTN_CLUTCH : 0;
-    if (st.seq != ser.last_frame_seq) {
-        ser.last_frame_seq = st.seq;
-        g.input.seq++;
-    }
-
-    /* Resume after an E-stop: only when the switch is released AND the
-     * surgeon presses joystick B. Never automatic. */
-    if ((st.btn & SBP_BTN_B) && !(ser.btn_prev & SBP_BTN_B) &&
-        (st.flags & SBP_F_LATCHED) && !(st.flags & SBP_F_ESTOP)) {
-        ser_send("R");
-        sb_log(SLOG2_INFO, "resume requested by the surgeon");
-    }
-    ser.btn_prev = st.btn;
+    g.input.seq = ser.rx_frames;
 }
 
-/* Called from the controller's exchange: send the board a move or a hold
- * line every 10 ms. Only the controller keeps the board alive, so if armctl
- * dies the board's own watchdog freezes the arm 100 ms later. */
+/* Periodic traffic comes only from the controller. */
 static void ser_transmit(uint64_t now)
 {
     if (now - ser.tx_ns < TX_PERIOD_NS) {
@@ -449,8 +497,12 @@ static void ser_transmit(uint64_t now)
     }
     s[3] = grip_to_servo(g.cmd.grip);
     size_t n = sbp_make_j(buf, sizeof buf, ++ser.jseq, s);
-    if (n && write(ser.wfd, buf, n) < 0 && errno != EAGAIN) {
-        perror("devarm: serial write");
+    if (n && write(ser.wfd, buf, n) == (ssize_t)n) {
+        ser.board.sent_move = 1;
+    } else {
+        g.board_hold |= SB_HOLD_LINK;
+        hold_arm(SB_HOLD_REARM);
+        sb_log_rt(SLOG2_WARNING, "move not sent: LINK + REARM");
     }
 }
 
@@ -472,17 +524,27 @@ static void ser_init(void)
     }
     g.cmd = g.meas;
     g.board_hold = SB_HOLD_LINK;   /* until the first status frame */
-    ser.hold_prev = SB_HOLD_LINK;
 }
 
 /* ---------------- backend dispatch ---------------- */
 
-static void advance(uint64_t now)
+static void advance(uint64_t now, const sb_joints_t *cmd)
 {
     if (g.backend == SB_BACKEND_SERIAL) {
-        ser_update(now);
+        /* No J can slip past the reader's H, even for a one-frame fault. */
+        pthread_mutex_lock(&ser.mu);
+        int held = (g.hold | g.board_hold) != 0;
+        ser_update(now, cmd != NULL);
+        if (cmd) {
+            g.cmd = held || g.hold || g.board_hold ? g.meas : *cmd;
+            ser_transmit(now);
+        }
+        pthread_mutex_unlock(&ser.mu);
     } else {
         sim_advance(now);
+        if (cmd) {
+            g.cmd = g.hold ? g.meas : *cmd;
+        }
     }
 }
 
@@ -507,39 +569,21 @@ static void fill_state(sb_arm_state_t *st)
     st->hold = g.hold | g.board_hold;
     st->backend = g.backend;
     st->link_age_us = g.link_age_us;
+    st->ctl_pid = g.lease.ctl_pid;
+    st->safety_pid = g.lease.safety_pid;
 }
 
-/* Returns 0 if the mask has bits that are not hold reasons (nothing done). */
-static int apply_hold(uint32_t mask)
+static int check_mask(uint32_t mask, int release)
 {
-    if (mask & ~(SB_HOLD_ESTOP | SB_HOLD_SAFETY | SB_HOLD_LINK)) {
-        return 0;
+    if (mask & ~(SB_HOLD_ESTOP | SB_HOLD_SAFETY | SB_HOLD_LINK | SB_HOLD_REARM)) {
+        return EINVAL;
     }
-    if ((g.hold | mask) != g.hold) {
-        g.hold |= mask;
-        g.cmd = g.meas;     /* freeze where the arm is right now */
+    if ((mask & SB_HOLD_LINK) ||
+        (release && (mask & SB_HOLD_REARM)) ||
+        (release && (mask & SB_HOLD_ESTOP) && g.backend == SB_BACKEND_SERIAL)) {
+        return EPERM;
     }
-    return 1;
-}
-
-static const char *soft_hold_text(uint32_t h)
-{
-    switch (h & (SB_HOLD_ESTOP | SB_HOLD_SAFETY)) {
-    case SB_HOLD_ESTOP | SB_HOLD_SAFETY: return "ESTOP+SAFETY";
-    case SB_HOLD_ESTOP:                  return "ESTOP";
-    case SB_HOLD_SAFETY:                 return "SAFETY";
-    default:                             return "none";
-    }
-}
-
-/* Called after the hold is already in force: acting comes before logging.
- * sb_log_rt(): the controller may be waiting for this thread. */
-static void log_hold_change(uint32_t before, pid_t pid)
-{
-    if (g.hold != before) {
-        sb_log_rt(SLOG2_INFO, "hold %s -> %s (pid %d)", soft_hold_text(before),
-               soft_hold_text(g.hold), (int)pid);
-    }
+    return EOK;
 }
 
 /* The kernel reports the last close of a client's connection, also when the
@@ -552,13 +596,7 @@ static int io_close_ocb(resmgr_context_t *ctp, void *reserved, iofunc_ocb_t *ocb
         g.status_ocb = NULL;
     }
     if (lost != 0) {
-        advance(sb_now_ns());
-        if (lost & SB_LEASE_SAFETY_LOST) {
-            apply_hold(SB_HOLD_SAFETY);
-        }
-        if (lost & SB_LEASE_CTL_LOST) {
-            g.cmd = g.meas;
-        }
+        hold_arm(lost & SB_LEASE_SAFETY_LOST ? SB_HOLD_SAFETY : SB_HOLD_REARM);
         /* The arm is safe; now say why. */
         if (lost & SB_LEASE_SAFETY_LOST) {
             sb_log_rt(SLOG2_WARNING, "safety monitor (pid %d) closed its connection: "
@@ -597,6 +635,11 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
         if (!(ocb->ioflag & _IO_FLAG_WR)) {
             return EBADF;       /* opened read-only: may look, not move */
         }
+        sb_arm_cmd_t c;
+        memcpy(&c, in, sizeof(c));
+        if (!cmd_is_valid(&c.cmd)) {
+            return EINVAL;
+        }
         const void *ctl_before = g.lease.ctl;
         if (sb_lease_xchg(&g.lease, ocb, ctp->info.pid) != 0) {
             if (g.refused_pid != ctp->info.pid) {
@@ -607,29 +650,30 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
             return EBUSY;
         }
         if (ctl_before != ocb) {
+            sb_rearm_reset(&ser.rearm);
             g.refused_pid = 0;
             sb_log_rt(SLOG2_INFO, "controller connected (pid %d)", (int)ctp->info.pid);
         }
-        sb_arm_cmd_t c;
-        memcpy(&c, in, sizeof(c));
-        if (!cmd_is_valid(&c.cmd)) {
-            return EINVAL;
-        }
-        advance(now);
-        if ((g.hold | g.board_hold) == 0) {
-            g.cmd = c.cmd;
-        } else {
-            g.cmd = g.meas;
-        }
-        if (g.backend == SB_BACKEND_SERIAL) {
-            ser_transmit(now);
-        }
+        check_monitor(now);
+        advance(now, &c.cmd);
         fill_state(&st);
         out_len = sizeof(st);
         break;
     }
+    case DCMD_SB_ALIVE:
+        if (!(ocb->ioflag & _IO_FLAG_WR)) {
+            return EBADF;
+        }
+        check_monitor(now);     /* A late check-in cannot hide a missed one. */
+        g.alive_ns = now;
+        g.standalone = 0;
+        advance(now, NULL);
+        memset(&st, 0, sizeof(st));
+        st.hold = g.hold | g.board_hold;
+        out_len = sizeof(st.hold);
+        break;
     case DCMD_SB_GETSTATE:
-        advance(now);
+        advance(now, NULL);
         fill_state(&st);
         out_len = sizeof(st);
         break;
@@ -643,19 +687,21 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
         }
         uint32_t mask;
         memcpy(&mask, in, sizeof(mask));
-        uint32_t before = g.hold;
-        advance(now);
-        if (dcmd == DCMD_SB_HOLD) {
-            if (apply_hold(mask)) {
-                sb_lease_hold(&g.lease, (mask & SB_HOLD_SAFETY) != 0);
-            }
-        } else {
-            g.hold &= ~mask;
-            /* Whoever lifts the safety hold answers for it with its
-             * connection: see io_close_ocb(). */
-            sb_lease_release(&g.lease, ocb, ctp->info.pid, (mask & SB_HOLD_SAFETY) != 0);
+        status = check_mask(mask, dcmd == DCMD_SB_RELEASE);
+        if (status != EOK) {
+            return status;
         }
-        log_hold_change(before, ctp->info.pid);
+        uint32_t before = g.hold;
+        if (dcmd == DCMD_SB_HOLD) {
+            hold_arm(mask);
+        } else {
+            advance(now, NULL);
+            g.hold &= ~mask;
+            sb_lease_release(&g.lease, ocb, ctp->info.pid, mask & SB_HOLD_SAFETY);
+        }
+        if (before != g.hold) {
+            sb_log_rt(SLOG2_INFO, "holds 0x%x -> 0x%x (pid %d)", before, g.hold, ctp->info.pid);
+        }
         break;
     }
     default:
@@ -665,7 +711,8 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
     memset(&msg->o, 0, sizeof(msg->o));
     msg->o.nbytes = out_len;
     if (out_len) {
-        memcpy(_DEVCTL_DATA(msg->o), &st, out_len);
+        const void *out = dcmd == DCMD_SB_ALIVE ? (void *)&st.hold : (void *)&st;
+        memcpy(_DEVCTL_DATA(msg->o), out, out_len);
     }
     return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + out_len);
 }
@@ -677,8 +724,9 @@ static void status_format(void)
     char hold[40] = "none (arm may move)";
     uint32_t h = g.hold | g.board_hold;
     if (h != 0) {
-        snprintf(hold, sizeof(hold), "%s%s%s", (h & SB_HOLD_ESTOP) ? "ESTOP " : "",
-                 (h & SB_HOLD_SAFETY) ? "SAFETY " : "", (h & SB_HOLD_LINK) ? "LINK " : "");
+        snprintf(hold, sizeof(hold), "%s%s%s%s", (h & SB_HOLD_ESTOP) ? "ESTOP " : "",
+                 (h & SB_HOLD_SAFETY) ? "SAFETY " : "", (h & SB_HOLD_LINK) ? "LINK " : "",
+                 (h & SB_HOLD_REARM) ? "REARM " : "");
     }
     float tip[3];
     sb_fk(&g.geom, g.meas.q, tip);
@@ -743,7 +791,7 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, iofunc_ocb_t *ocb)
      * is one snapshot: a reader that finds it replaced by another reader's
      * gets EOF and not a piece of the other one's text. */
     if (ocb->offset == 0) {
-        advance(sb_now_ns());
+        advance(sb_now_ns(), NULL);
         status_format();
         g.status_ocb = ocb;
     }
@@ -764,6 +812,44 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, iofunc_ocb_t *ocb)
     return _RESMGR_NPARTS(1);
 }
 
+static int io_write(resmgr_context_t *ctp, io_write_t *msg, iofunc_ocb_t *ocb)
+{
+    int status = iofunc_write_verify(ctp, msg, ocb, NULL);
+    if (status != EOK) {
+        return status;
+    }
+    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE) {
+        return ENOSYS;
+    }
+    char buf[6];
+    size_t n = _IO_WRITE_GET_NBYTES(msg);
+    if (n < 4 || n > sizeof(buf) ||
+        resmgr_msgread(ctp, buf, n, sizeof(msg->i)) != (ssize_t)n) {
+        return EINVAL;
+    }
+    size_t len = n - (buf[n - 1] == '\n');
+    if (len == 4 && !memcmp(buf, "stop", 4)) {
+        hold_arm(SB_HOLD_ESTOP);
+        sb_log_rt(SLOG2_WARNING, "stop: ESTOP + REARM (pid %d)", ctp->info.pid);
+    } else if (len == 5 && !memcmp(buf, "rearm", 5)) {
+        if (g.backend != SB_BACKEND_SIM) {
+            return EPERM;
+        }
+        uint64_t now = sb_now_ns();
+        check_monitor(now);
+        if (!g.lease.ctl || (g.hold & ~SB_HOLD_REARM)) {
+            return EBUSY;
+        }
+        sim_advance(now);
+        g.hold &= ~SB_HOLD_REARM;
+        sb_log_rt(SLOG2_INFO, "sim re-armed (pid %d)", ctp->info.pid);
+    } else {
+        return EINVAL;
+    }
+    _IO_SET_WRITE_NBYTES(ctp, n);
+    return _RESMGR_NPARTS(0);
+}
+
 /* ---------------- main ---------------- */
 
 static void usage(const char *me)
@@ -771,7 +857,7 @@ static void usage(const char *me)
     fprintf(stderr,
         "usage: %s [-n] [-U uid:gid] [-s /dev/serN [-b baud] [-i mask] [-o b,s,e]\n"
         "          [-g open,closed] [-J mask] [-T mm]]\n"
-        "  -n          start without the safety hold (testing only)\n"
+        "  -n          standalone simulator test with armctl -S (still needs re-arm)\n"
         "  -U uid:gid  run as this user once started (default: stay as started)\n"
         "  -s dev      serial backend: ESP32-S3 arm board on this port (default: sim)\n"
         "  -b baud     serial speed (default %d)\n"
@@ -827,6 +913,12 @@ int main(int argc, char **argv)
         }
     }
 
+    if (dev && no_boot_hold) {
+        usage(argv[0]);
+        return 1;
+    }
+    g.standalone = no_boot_hold;
+    g.hold = SB_HOLD_REARM | (no_boot_hold ? 0 : SB_HOLD_SAFETY);
     sb_geom_default(&g.geom);
     g.t0_ns = g.t_last_ns = sb_now_ns();
     if (dev) {
@@ -850,9 +942,12 @@ int main(int argc, char **argv)
         }
     } else {
         g.backend = SB_BACKEND_SIM;
+        g.sim = sb_shm_open();
+        if (!g.sim) {
+            return 1;
+        }
         sim_init();
     }
-    g.hold = no_boot_hold ? 0 : SB_HOLD_SAFETY;
 
     dispatch_t *dpp = dispatch_create_channel(-1, DISPATCH_FLAG_NOLOCK);
     if (dpp == NULL) {
@@ -872,6 +967,8 @@ int main(int argc, char **argv)
     io_funcs.devctl = io_devctl;
     io_funcs.read = io_read;
     io_funcs.read64 = io_read;
+    io_funcs.write = io_write;
+    io_funcs.write64 = io_write;
     io_funcs.close_ocb = io_close_ocb;
     /* Everyone may read the state; only owner and group may open for writing,
      * which is what moving or releasing the arm requires. */
@@ -910,13 +1007,13 @@ int main(int argc, char **argv)
     sb_log(SLOG2_INFO, "running as uid %d gid %d", (int)geteuid(), (int)getegid());
     if (dev) {
         sb_log(SLOG2_INFO, "%s ready (backend=serial on %s at %d baud, boot hold=%s)",
-               SB_ARM_PATH, dev, baud, no_boot_hold ? "off" : "safety");
+               SB_ARM_PATH, dev, baud, no_boot_hold ? "rearm" : "safety+rearm");
         sb_log(SLOG2_INFO, "servo 90 deg = joint %.0f, %.0f, %.0f deg; signs %+.0f %+.0f %+.0f; "
                "grip %.0f..%.0f deg", ser.q90[0], ser.q90[1], ser.q90[2],
                ser.sign[0], ser.sign[1], ser.sign[2], ser.grip_open, ser.grip_closed);
     } else {
         sb_log(SLOG2_INFO, "%s ready (backend=sim, boot hold=%s)",
-               SB_ARM_PATH, no_boot_hold ? "off" : "safety");
+               SB_ARM_PATH, no_boot_hold ? "rearm" : "safety+rearm");
     }
 
     for (;;) {
