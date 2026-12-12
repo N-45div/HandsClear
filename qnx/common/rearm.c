@@ -48,14 +48,43 @@ int sb_board_frame(sb_board_t *b, const sbp_status_t *st)
         hold |= SB_HOLD_LINK;
     }
     if (fresh) {
+        if (!b->seen || reboot || ((st->flags & SBP_F_UNKNOWN) && !(b->flags & SBP_F_UNKNOWN)) ||
+            ((hold & SB_HOLD_LINK) && !(b->hold & SB_HOLD_LINK))) {
+            b->gen++;
+        }
         b->seq = st->seq;
         b->ms = st->ms;
+        b->flags = st->flags;
         b->seen = 1;
         b->hold = hold;
     } else {
         b->hold |= hold;
     }
     return fresh;
+}
+
+void sb_board_lost(sb_board_t *b)
+{
+    b->hold |= SB_HOLD_LINK;
+    b->gen++;
+}
+
+void sb_answer_flush(sb_answer_t *a, uint16_t sent)
+{
+    a->floor = sent;
+    a->answered = 0;
+}
+
+int sb_answer_frame(sb_answer_t *a, uint16_t jseq, uint16_t sent)
+{
+    if (a->answered) {
+        return 1;
+    }
+    if ((int16_t)(uint16_t)(jseq - a->floor) <= 0 || (int16_t)(uint16_t)(sent - jseq) < 0) {
+        return 0;
+    }
+    a->answered = 1;
+    return 2;
 }
 
 void sb_rearm_reset(sb_rearm_t *r)
