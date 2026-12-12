@@ -128,7 +128,8 @@ ssh root@172.31.1.246 'DEVARM_ARGS="-s /dev/ser2" SAFETY_ARGS="-w 40000 -m 64" C
 ```
 
 `SAFETY_ARGS` is the setting for the virtual machine. `CELL_ARGS="-N"` means no camera is asked. Nobody watches for hands then, so
-keep everybody away from the arm. Leave it out when the camera runs. The arm then also waits for the camera to say the cell is clear.
+keep everybody away from the arm. With the camera running, write `CELL_ARGS=" "` (one space between the quotes). Do not just
+leave it out: no camera is the default. The arm then also waits for the camera to say the cell is clear.
 
 What must happen: the script prints the process list and the people list.
 A bad number stops the script at once with a plain sentence and **nothing is started**.
