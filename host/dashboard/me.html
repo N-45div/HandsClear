@@ -5,96 +5,125 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hands Clear: sign in</title>
 <style>
-:root { --ink: #14181c; --dim: #59636e; --page: #e9ecef; --card: #ffffff; --line: #c9d0d7;
-        --stop: #c8201f; --go: #14774a; --wait: #f2b705; color-scheme: light; }
+/* Signing in turns the phone into your tag. It stays your tag until you are out. */
+:root { --ink: #16191d; --dim: #5a646f; --page: #dfe2e4; --card: #f7f7f5; --line: #bfc5ca; --stop: #c4201d; --go: #14774a; --tag: #f5b800; color-scheme: light; }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--page); color: var(--ink); font: 18px/1.4 system-ui, "Segoe UI", sans-serif; }
-main { max-width: 440px; margin: 0 auto; padding: 20px 16px 40px; }
-h1 { font-size: 20px; margin: 0 0 14px; }
-#now { border-radius: 10px; padding: 16px; color: #fff; background: var(--dim); font-size: 24px; font-weight: 700; line-height: 1.2; }
-#now.full { background: var(--stop); } #now.empty { background: var(--go); }
-#now small { display: block; font-size: 15px; font-weight: 400; margin-top: 4px; }
-form { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-top: 14px; }
-label { display: block; font-size: 15px; color: var(--dim); margin-bottom: 12px; }
-input { display: block; width: 100%; margin-top: 4px; padding: 12px; font: inherit; font-size: 22px; color: var(--ink);
-        background: #fff; border: 1px solid var(--line); border-radius: 8px; }
-button { width: 100%; min-height: 64px; margin-top: 8px; font: inherit; font-size: 20px; font-weight: 700; border: 0;
-         border-radius: 8px; color: #fff; background: var(--ink); }
-button.out { background: #fff; color: var(--ink); border: 2px solid var(--ink); }
+body { margin: 0; background: var(--page); color: var(--ink); font: 18px/1.4 "Segoe UI", system-ui, sans-serif; }
+h1, #tag b, button { font-family: Bahnschrift, "DIN Alternate", "Roboto Condensed", system-ui, sans-serif; }
+main { max-width: 440px; margin: 0 auto; padding: 16px 16px 36px; }
+h1 { display: flex; align-items: center; gap: 9px; font-size: 21px; margin: 0 0 12px; } h1 svg { width: 20px; height: 25px; } h1 small { margin-left: auto; font: 400 15px "Segoe UI", system-ui, sans-serif; color: var(--dim); }
+#now { border-radius: 6px; padding: 13px 16px; color: #fff; background: var(--dim); font-size: 22px; font-weight: 700; line-height: 1.2; }
+#now.full { background: var(--stop); } #now.empty { background: var(--go); } #now small { display: block; font-size: 16px; font-weight: 400; margin-top: 4px; }
+#tag { position: relative; margin-top: 14px; padding: 66px 16px 20px; background: var(--tag); text-align: center; border-radius: 16px; clip-path: polygon(22% 0, 78% 0, 100% 46px, 100% 100%, 0 100%, 0 46px); }
+#tag::before { content: ""; position: absolute; top: 18px; left: 50%; width: 32px; height: 32px; margin-left: -16px; border-radius: 50%; background: var(--page); }
+#tag b { display: block; font-size: 58px; line-height: 1.05; overflow-wrap: anywhere; } #tag span { display: block; margin-top: 10px; padding-top: 10px; border-top: 4px solid var(--ink); font-size: 21px; font-weight: 700; }
+#tag.bad { background: var(--stop); color: #fff; } #tag.bad span { border-color: #fff; }
+form { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 16px; margin-top: 14px; }
+label { display: block; font-size: 16px; color: var(--dim); margin-bottom: 12px; }
+input { display: block; width: 100%; margin-top: 4px; padding: 11px 12px; font: inherit; font-size: 22px; color: var(--ink); background: #fff; border: 1px solid #8d969e; border-radius: 4px; }
+button { width: 100%; min-height: 62px; font-size: 24px; font-weight: 700; border: 0; border-radius: 4px; color: #fff; background: var(--ink); }
+button.plain { min-height: 48px; margin-top: 10px; font: 600 17px "Segoe UI", system-ui, sans-serif; background: none; color: var(--ink); text-decoration: underline; }
 button:focus-visible, input:focus-visible { outline: 3px solid #2f7de1; outline-offset: 2px; }
-#answer { min-height: 1.4em; margin: 14px 2px 0; font-weight: 600; }
-.hint { color: var(--dim); font-size: 15px; margin: 12px 2px; }
+#answer { min-height: 1.4em; margin: 14px 2px 0; font-weight: 650; } #answer.bad { color: var(--stop); }
+.hint { color: var(--dim); font-size: 16px; margin: 10px 2px; }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Robot cell 1</h1>
-  <div id="now" role="status">Connecting…</div>
-  <form id="f">
-    <label>Your name<input id="name" autocomplete="off" autocapitalize="none" maxlength="15" pattern="[A-Za-z0-9_\-]+" required></label>
-    <label>Your code (4 to 8 digits)<input id="code" type="password" inputmode="numeric" autocomplete="off" maxlength="8" pattern="[0-9]{4,8}" required></label>
-    <button type="submit" value="in" id="in">I'm going in</button>
-    <button type="submit" value="out" class="out">I'm out</button>
-  </form>
-  <p class="hint" id="supervisor" hidden><b>Somebody unknown may be inside.</b> A supervisor has to go and look, and clear it at the controller.</p>
+  <h1><svg viewBox="0 0 24 30" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M6 0h12l6 6v21a3 3 0 0 1-3 3H3a3 3 0 0 1-3-3V6zm6 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg>Hands Clear<small>Cell 1</small></h1>
+  <div id="now" role="status">Connecting</div>
+  <div id="tag" hidden><b></b><span></span></div>
   <p id="answer" aria-live="polite"></p>
-  <p class="hint">Pick a code when you go in. Only that code takes you off the list, so don't share it.</p>
+  <form id="f">
+    <label id="nameBox">Your name<input id="name" autocomplete="off" autocapitalize="none" maxlength="15" pattern="[A-Za-z0-9_\-]+" title="Letters, digits, - and _" required></label>
+    <label><span id="codeSays"></span><input id="code" type="password" inputmode="numeric" autocomplete="off" maxlength="8" pattern="[0-9]{4,8}" title="4 to 8 digits" required></label>
+    <button type="submit" id="do"></button>
+    <button type="button" class="plain" id="swap"></button>
+  </form>
+  <p class="hint" id="hint"></p>
 </main>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-let at = 0, who = null, locked = false, seq = null, asked = null;      // asked: {verb, name, seq, until}
-$("name").value = localStorage.getItem("name") || "";
+let at = 0, who = null, locked = false, saved = false, seq = null, asked = null;      // asked: {verb, name, seq, until}
+let me = sessionStorage.getItem("me"), verb = me ? "out" : "in";                      // me: whose tag this phone is
+const cap = n => n === "unknown" ? "Somebody" : n[0].toUpperCase() + n.slice(1);
+const say = (text, bad) => { $("answer").textContent = text; $("answer").className = bad ? "bad" : ""; };
+function mine(name) { me = name; name ? sessionStorage.setItem("me", name) : sessionStorage.removeItem("me"); verb = name ? "out" : "in"; $("name").value = ""; draw(); }
+
+$("swap").onclick = () => { say(""); if (me) mine(null); else { verb = verb === "in" ? "out" : "in"; draw(); } };
 $("f").addEventListener("submit", async e => {
   e.preventDefault();
-  const verb = e.submitter.value, name = $("name").value.trim(), code = $("code").value;
-  localStorage.setItem("name", name);
+  const name = me || $("name").value.trim(), code = $("code").value;
   $("code").value = "";
-  if (!who) { $("answer").textContent = "The cell is not answering. Stay out."; return; }
-  if (verb === "in" && who.includes(name)) { $("answer").textContent = `${name} is on the list already.`; return; }
-  $("answer").textContent = "Asking the cell…";
+  if (!who) return say("The cell is not answering. Stay out.", true);
+  if (verb === "in" && name === "unknown") return say("Please use another name.", true);
+  if (verb === "in" && who.includes(name)) return say(`${cap(name)} is on the list already. Is that you, or the same name twice?`, true);
+  if (verb === "out" && !who.includes(name)) return say(`${cap(name)} is not on the list.`, true);
+  say("Asking the cell…");
   asked = { verb, name, seq, until: performance.now() + 3000 };
   try { if (!(await fetch("/people", { method: "POST", body: `${verb} ${name} ${code}` })).ok) fail("Check the name and the code."); }
   catch { fail("No connection."); }
 });
+
 // "Signed in" takes three things: the name is on the list, the list is written
 // down, and the arm's driver itself says it is held for people. No answer is
 // never a yes.
 function fail(why) {
-  const stay = asked && asked.verb === "in" ? " You are NOT signed in. Stay out and try again." : " You are still on the list.";
-  asked = null; $("answer").textContent = why + stay;
+  if (!asked) return;
+  say(why + (asked.verb === "in" ? " You are NOT signed in. Stay out and try again." : " You are still on the list."), true); asked = null;
 }
 function judge(last) {
   if (!asked) return;
-  const on = who.includes(asked.name);
-  if (asked.verb === "in" ? on && locked : !on) {
-    $("answer").textContent = asked.verb === "in" ? "You are signed in. The arm is locked." : "You are signed out."; asked = null;
-  } else if (seq !== asked.seq && /^(in|out)? ?refused|cannot/.test(last)) fail(last[0].toUpperCase() + last.slice(1) + ".");
+  const on = who.includes(asked.name), a = asked;
+  if (a.verb === "in" ? on && locked : !on && saved) {
+    asked = null; say(a.verb === "in" ? "You are signed in. The arm is locked." : `${cap(a.name)} is signed out.`); mine(a.verb === "in" ? a.name : null);
+  } else if (seq !== a.seq && /^(in|out) refused|cannot/.test(last)) fail("The cell says: " + last + ".");
 }
+
+function draw() {
+  const out = verb === "out", live = performance.now() - at < 2000 && who, on = me && live && who.includes(me);
+  $("nameBox").hidden = !!me; $("name").disabled = !!me;
+  $("codeSays").textContent = out ? "Your code" : "Choose a code, 4 to 8 digits";
+  $("do").textContent = out ? "I'm out" : "I'm going in"; $("do").value = verb;
+  $("swap").textContent = me ? "Another person uses this phone" : out ? "Sign in instead" : "I signed in on another phone";
+  $("hint").textContent = out ? "Sign out only when you are outside." : "Only this code takes your tag off, so don't share it.";
+  $("tag").hidden = !me;
+  if (me) {
+    $("tag").className = on && locked ? "" : "bad"; $("tag").children[0].textContent = cap(me);
+    $("tag").children[1].textContent = !live ? "No answer. Stay out." : !on ? "is not on the list. Stay out." : locked ? "is inside. The arm is locked." : "Lock NOT confirmed. Stay out.";
+  }
+  const box = $("now"), small = document.createElement("small");
+  if (!live) { box.className = at ? "full" : ""; box.textContent = at ? "No answer from the cell" : "Connecting"; small.textContent = "Treat it as occupied. Stay out."; }
+  else {
+    const others = who.filter(n => n !== me); box.hidden = !!me && !others.length;
+    box.className = who.length ? "full" : "empty";
+    box.textContent = !who.length ? "Nobody is signed in" : others.length > 3 ? `${others.length} people are inside` : others.map(cap).join(", ") + (others.length > 1 ? " are inside" : others[0] === "unknown" ? " may be inside" : " is inside") + (me ? " too" : "");
+    small.textContent = !who.length ? "Sign in before you go in." : who.includes("unknown") ? "A supervisor has to go and look, and clear it at the controller." : locked ? "The arm cannot start." : "The lock is NOT confirmed. Stay out.";
+  }
+  if (!live) box.hidden = false;
+  box.append(small);
+}
+
 new EventSource("/events").onmessage = m => {
   let d; try { d = JSON.parse(m.data); } catch { return; }
   at = performance.now();
-  const c = d.cell, box = $("now");
-  if (!c) { who = null; box.className = "full"; box.innerHTML = "Cell keeper not answering<small>The arm is held. Stay out.</small>"; return; }
+  const c = d.cell;
+  if (!c) { who = null; locked = saved = false; draw(); return; }
   who = c.inside.split(" ").slice(1);
-  locked = c.record === "written" && c.driver === "told" && !!(d.ctl && d.ctl.driver && d.ctl.hold & 16);
-  const small = document.createElement("small");
-  box.className = who.length ? "full" : "empty";
-  box.textContent = who.length ? who.join(", ") + (who.length > 1 ? " are inside" : " is inside") : "Nobody is signed in";
-  small.textContent = !who.length ? "Sign in before you go in." : locked ? "The arm cannot start." : "The lock is NOT confirmed. Stay out.";
-  box.append(small);
-  $("supervisor").hidden = !who.includes("unknown");
+  saved = c.record === "written";
+  locked = saved && c.driver === "told" && !!(d.ctl && d.ctl.driver && d.ctl.hold & 16);
   const [n, ...msg] = c.last.split(" ");
-  seq = n; judge(msg.join(" "));
+  seq = n; judge(msg.join(" ")); draw();
 };
-setInterval(() => { 
+setInterval(() => {
+  draw();
   if (!asked || performance.now() <= asked.until) return;
-  if (asked.verb === "in" && who && who.includes(asked.name)) {
-    $("answer").textContent = "You are on the list, but the lock is NOT confirmed. Stay out and call the supervisor."; asked = null;
-  } else fail("No answer from the cell.");
- }, 200);
-setInterval(() => { if (performance.now() - at > 2000) { who = null; $("now").className = ""; $("now").textContent = "No answer from the cell. Treat it as occupied."; } }, 500);
+  if (asked.verb === "in" && who && who.includes(asked.name)) { const n = asked.name; asked = null; mine(n); say("You are on the list, but the lock is NOT confirmed. Stay out and call the supervisor.", true); }
+  else fail("No answer from the cell.");
+}, 250);
+draw();
 </script>
 </body>
 </html>
