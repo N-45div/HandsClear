@@ -85,9 +85,9 @@ $("f").addEventListener("submit", async e => {
 // this visit is on the list, the list is written down, and the arm's driver
 // itself says it is held for people. Another person's refusal is never shown
 // here, and no answer is never a yes.
-function fail(why) {
+function fail(why, plain) {
   if (!asked) return;
-  say(why + (asked.verb === "in" ? " You are NOT signed in. Stay out and try again." : " You are still on the list."), true); asked = null;
+  say(plain ? why : why + (asked.verb === "in" ? " You are NOT signed in. Stay out and try again." : " You are still on the list."), true); asked = null;
 }
 function refusal(a, err) {
   if (err === 22) return "Check the name and the code.";
@@ -99,7 +99,7 @@ function judge() {
   if (!asked) return;
   const a = asked, ack = answered(a);
   if (!ack) return;
-  if (ack[1] !== 0) return fail(refusal(a, ack[1]));
+  if (ack[1] !== 0) return fail(refusal(a, ack[1]), a.verb === "out" && ack[1] === 2);
   if (a.verb === "in" ? there(a.name, a.visit) && locked : !there(a.name, a.visit) && saved) {
     asked = null; say(a.verb === "in" ? "" : `${cap(a.name)} is signed out.`); a.verb === "in" ? mine(a.name, a.id) : mine(null);
   }
