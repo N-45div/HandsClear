@@ -3,12 +3,12 @@
  * for assembly, and nudge each joint to check its range.
  * ESP32-S3, Arduino core 3.x, no libraries.
  *
- * Wiring (see docs/wiring.png):
+ * Wiring (see docs/wiring.svg):
  *   servo brown  -> adapter GND  AND  ESP32 GND   (grounds must be shared)
  *   servo red    -> adapter +5V                   (NOT the ESP32 5V/3V3 pin)
  *   servo yellow -> ESP32 GPIO below              (orange on some servos)
  *
- *   1 base -> GPIO21   2 shoulder -> GPIO47   3 elbow -> GPIO41   4 gripper -> GPIO42
+ *   1 base -> GPIO42   2 shoulder -> GPIO41   3 elbow -> GPIO47   4 gripper -> GPIO21
  *
  * Every servo goes to 90 at power-up and stays there. You can plug them in
  * one at a time or all together. Open Serial Monitor at 115200 baud:
@@ -18,7 +18,7 @@
  *   C     center all four
  */
 
-const int  PINS[4]  = {21, 47, 41, 42};
+const int  PINS[4]  = {42, 41, 47, 21};
 const char *NAME[4] = {"base", "shoulder", "elbow", "gripper"};
 const int  PWM_BITS = 14;   // 50 Hz, 14-bit -> 20000 us / 16384 steps
 

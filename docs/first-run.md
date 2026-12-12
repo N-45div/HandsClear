@@ -196,7 +196,7 @@ stay exactly where it was, jaws as they were.
 | B does nothing | `cat /dev/surgarm`. Read `hold`. People inside: sign them out. Stop switch open: close it. Wait one second with the stick centred, then press. |
 | A joint moves the wrong way | Pull the plug. Flip its bit in `INVERT` (1 base, 2 shoulder, 4 elbow). Check `Q90`. |
 | The arm goes to the wrong place | Pull the plug. `SB_LINKS`, `Q90` or `POINTS` is wrong. Measure again. |
-| A servo hums or the arm presses on something | Pull the plug. Narrow `SB_LIMITS`, or lower `PICK`. |
+| A servo hums or the arm presses on something | Pull the plug. If it presses on the table, raise `PICK`. Otherwise narrow `SB_LIMITS`. |
 | The gripper does not hold the block | Change the second number of `GRIP`. |
 | It stops by itself and will not go on | Normal after any stop. Clear the cause, then press B. |
 
