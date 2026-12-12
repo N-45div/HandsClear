@@ -131,10 +131,11 @@
   <g>
     <line x1="1030" y1="820" x2="1040" y2="820" stroke="#5a3a22" stroke-width="3"/>
     <line x1="1050" y1="820" x2="1060" y2="820" stroke="#dc3c3d" stroke-width="3"/>
-    <line x1="1040" y1="806" x2="1040" y2="834" stroke="#191919" stroke-width="3"/>
-    <path d="M1050 806 Q1044 820 1050 834" fill="none" stroke="#191919" stroke-width="3"/>
+    <path d="M1040 806 Q1033 820 1040 834" fill="none" stroke="#191919" stroke-width="3"/>
+    <line x1="1050" y1="806" x2="1050" y2="834" stroke="#191919" stroke-width="3"/>
+    <text x="1045" y="801" font-size="16" font-weight="700" fill="#dc3c3d">+</text>
     <text x="1072" y="815" font-size="13" fill="#666666">optional 1000 µF capacitor</text>
-    <text x="1072" y="832" font-size="13" fill="#666666">(stripe/− side to GND)</text>
+    <text x="1072" y="832" font-size="13" fill="#666666">(curved plate, stripe or − side to GND)</text>
   </g>
 
   <!-- DC jack + adapter -->
@@ -145,20 +146,20 @@
     <text x="1061" y="917" font-size="14" fill="#ffffff" text-anchor="middle">+</text>
     <text x="1095" y="945" font-size="13" fill="#ffffff" text-anchor="middle">DC jack (screw terminal)</text>
     <rect x="1250" y="880" width="200" height="80" rx="10" fill="#2a2a2a"/>
-    <text x="1350" y="915" font-size="15" font-weight="700" fill="#ffffff" text-anchor="middle">5V 2A adapter</text>
-    <text x="1350" y="938" font-size="12" fill="#c8ced6" text-anchor="middle">use the 2.1 mm pin</text>
+    <text x="1350" y="915" font-size="15" font-weight="700" fill="#ffffff" text-anchor="middle">5V 3-4 A adapter</text>
+    <text x="1350" y="938" font-size="12" fill="#c8ced6" text-anchor="middle">2 A can be too weak for 4 servos</text>
   </g>
 
   <!-- assembly order -->
   <g>
-    <rect x="620" y="810" width="330" height="200" rx="10" fill="#f4f6f8" stroke="#c2c2c2"/>
-    <text x="638" y="840" font-size="16" font-weight="700" fill="#191919">Order of work</text>
+    <rect x="620" y="810" width="370" height="200" rx="10" fill="#f4f6f8" stroke="#c2c2c2"/>
+    <text x="638" y="840" font-size="16" font-weight="700" fill="#191919">Order of work (then docs/first-run.md)</text>
     <g font-size="14" fill="#191919">
-      <text x="638" y="868">1. servo_center sketch: each servo to 90°</text>
-      <text x="638" y="894">2. build the arm (QR video), joints at middle</text>
-      <text x="638" y="920">3. wire power first, check with no USB</text>
-      <text x="638" y="946">4. connect servo signals, then joysticks</text>
-      <text x="638" y="972">5. E-stop last (NC screws)</text>
+      <text x="638" y="868">1. stop switch first (NC screws), before servo power</text>
+      <text x="638" y="894">2. joysticks (3V3), then the servo signals</text>
+      <text x="638" y="920">3. servo power wires, with the adapter plug OUT</text>
+      <text x="638" y="946">4. rest angles 90 / 45 / 142 / 90 degrees</text>
+      <text x="638" y="972">   (base / shoulder / elbow / gripper)</text>
       <text x="638" y="998" fill="#666666">Never power servos from the ESP32 pins</text>
     </g>
   </g>
