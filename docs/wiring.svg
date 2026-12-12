@@ -103,8 +103,8 @@
       <text x="632" y="475">GPIO14</text><text x="632" y="525">GPIO38</text><text x="632" y="575">GPIO39</text><text x="632" y="625">GPIO40</text>
     </g>
     <g font-size="14" fill="#ffffff" font-weight="600" text-anchor="end">
-      <text x="868" y="245">GND</text><text x="868" y="325">GPIO21</text><text x="868" y="405">GPIO47</text>
-      <text x="868" y="485">GPIO41</text><text x="868" y="565">GPIO42</text>
+      <text x="868" y="245">GND</text><text x="868" y="325">GPIO42</text><text x="868" y="405">GPIO41</text>
+      <text x="868" y="485">GPIO47</text><text x="868" y="565">GPIO21</text>
     </g>
     <rect x="725" y="645" width="50" height="20" rx="4" fill="#9aa3ad"/>
     <text x="750" y="760" font-size="14" fill="#191919" text-anchor="middle">USB cable to laptop</text>
