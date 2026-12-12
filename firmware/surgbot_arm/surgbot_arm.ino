@@ -14,8 +14,10 @@
  *   - After a boot, a lost link, an E-stop or local jog, J lines are ignored
  *     until the host has sent H. H shows that the host knows the arm is held,
  *     so a link that comes back never restarts a movement by itself.
- *   - A reset that did not cut the power (crash, brown-out, upload) keeps the
- *     last outputs if valid. Without a record PWM stays off until P.
+ *   - After any reset the board does not know where the arm is. PWM stays off
+ *     until the host sends P, and then the servos come up one at a time at
+ *     the rest pose, with the arm standing there. Nothing here can see servo
+ *     power, and nothing can see a stalled servo: the arm has no position sensors.
  *   - Hard limits per servo, so a bad target can never drive into the frame.
  *   - Slew limit: a servo moves at most 250 deg/s, so no target makes it jump.
  * "Freeze" keeps the PWM on at the current angle: the servos hold the arm
@@ -35,11 +37,11 @@ static const int BTN_PIN[2] = { 38, 39 };        /* A SW (clutch), B SW */
 static const int ESTOP_PIN = 40;
 static const int LED_PIN = 48;
 
-/* Rest pose: upper arm vertical, forearm level (measured 2026-12-10). */
-static const int16_t HOME[SBP_NSERVO]   = { 900, 450, 1420, 900 };
-
 static const int SLEW_STEP = 25;     /* tenths per 10 ms tick = 250 deg/s */
-static const int JOG_STEP = 10;      /* local jog at full stick = 100 deg/s */
+static const int JOG_STEP = 2;       /* local jog at full stick = 20 deg/s, button held */
+/* Local jog stays this far from where it started, tenths of a degree. */
+static const int16_t JOG_SPAN[SBP_NSERVO] = { 500, 300, 400, 400 };
+static const uint32_t PARK_STEP_MS = 400;   /* one servo comes up per step */
 static const int JOY_DEAD = 80;      /* of 1000 */
 static const int JOY_CENTER_TOL = 500;    /* ADC counts around mid-scale */
 static const int ESTOP_CLEAR_TICKS = 5;   /* switch must be closed 50 ms */
@@ -51,7 +53,10 @@ static int joy_center[4];
 static int16_t joy[4];
 static uint32_t btn, btn_prev_raw;
 
-static bool unknown;                 /* no valid record, no PWM */
+static bool unknown = true;          /* no pose: PWM off until the host sends P */
+static int park_stage;               /* 0 idle; else the servo to bring up next, plus 1 */
+static uint32_t park_at;
+static int16_t jog_lo[SBP_NSERVO], jog_hi[SBP_NSERVO];
 static bool need_h = true;           /* J lines are ignored until an H */
 static bool waiting = true;          /* no H or J accepted since boot */
 static bool link_lost;               /* watchdog expired; cleared by H */
@@ -68,43 +73,48 @@ static char rx[SBP_LINE_MAX];
 static size_t rx_len;
 static bool rx_overflow;
 
-/* Servo angles that survive a reset without power loss. The servos report no
- * position, so after a reset this is the only record of where the arm is. */
-RTC_NOINIT_ATTR static struct {
-    uint32_t magic;
-    int16_t  out[SBP_NSERVO];
-    uint32_t check;
-} kept;
-static const uint32_t KEPT_MAGIC = 0x53424f54u;
-
-static uint32_t kept_check(void)
-{
-    uint32_t c = kept.magic;
-    for (int i = 0; i < SBP_NSERVO; i++) {
-        c = c * 31u + (uint16_t)kept.out[i];
-    }
-    return c;
-}
-
 /* ---- servos ---- */
-static void servo_write(int i, int16_t deg10)
+static bool servo_write(int i, int16_t deg10)
 {
-    kept.out[i] = deg10;
-    kept.check = kept_check();
     uint32_t us = 500 + (uint32_t)deg10 * 2000 / 1800;   /* 0..180 deg -> 500..2500 us */
     uint32_t duty = us * ((1u << 14) - 1) / 20000;          /* 14-bit at 50 Hz */
-    ledcWrite(SERVO_PIN[i], duty);
+    return ledcWrite(SERVO_PIN[i], duty);
 }
 
-static void enable_servos(void)
+/* A PWM call failed: the outputs are no longer known. Stop, and need a park. */
+static void pwm_fault(void)
 {
-    for (int i = 0; i < SBP_NSERVO; i++) {
-        if (!ledcAttach(SERVO_PIN[i], 50, 14)) return;
+    unknown = true;
+    latched = true;
+    need_h = true;
+    park_stage = 0;
+}
+
+/* After P the servos come up one at a time at the rest pose, so that a servo
+ * that is already powered never moves more than one joint at once. */
+static void park_tick(uint32_t now)
+{
+    if (!park_stage) {
+        return;
     }
-    for (int i = 0; i < SBP_NSERVO; i++) servo_write(i, out[i]);
-    kept.magic = KEPT_MAGIC;
-    kept.check = kept_check();
-    unknown = false;
+    if (latched || estop_open) {
+        park_stage = 0;
+        return;
+    }
+    if ((int32_t)(now - park_at) < 0) {
+        return;
+    }
+    int i = park_stage - 1;
+    out[i] = jtarget[i] = HOME[i];
+    if (!ledcAttach(SERVO_PIN[i], 50, 14) || !servo_write(i, out[i])) {
+        pwm_fault();
+        return;
+    }
+    park_at = now + PARK_STEP_MS;
+    if (++park_stage > SBP_NSERVO) {
+        park_stage = 0;
+        unknown = false;
+    }
 }
 
 static int16_t clamp_servo(int i, long v, bool *hit)
@@ -188,8 +198,10 @@ static void handle_line(const char *line, size_t len)
     /* A cold board has no way to find out where the shafts are. Only the
      * owner can confirm the empty, parked pose. H, R and J cannot do it. */
     if (unknown && line[0] != '?') {
-        if (body == 1 && line[0] == 'P' && !latched && digitalRead(ESTOP_PIN) == LOW) {
-            enable_servos();
+        if (body == 1 && line[0] == 'P' && !latched && digitalRead(ESTOP_PIN) == LOW &&
+            !park_stage) {
+            park_stage = 1;
+            park_at = now;
         } else if (body == 1 && line[0] == 'R' && !estop_open) {
             latched = false;
         }
@@ -216,6 +228,12 @@ static void handle_line(const char *line, size_t len)
         break;
     }
     case 'H':
+        {
+            long v[1];
+            if (body > 1 && sbp_ints(line, (size_t)body, v, 1) == 1) {
+                jseq = (uint16_t)v[0];      /* proves this status followed that H */
+            }
+        }
         hold = true;
         local_mode = false;
         clamped = waiting = link_lost = false;
@@ -232,10 +250,17 @@ static void handle_line(const char *line, size_t len)
         break;
     case 'L':
         if (!latched) {
-            local_mode = true;
-            need_h = true;
-            hold = false;
-            freeze();
+            if (!local_mode) {
+                local_mode = true;
+                need_h = true;
+                hold = false;
+                freeze();
+                for (int i = 0; i < SBP_NSERVO; i++) {
+                    jog_lo[i] = out[i] - JOG_SPAN[i] < LIM_LO[i] ? LIM_LO[i] : out[i] - JOG_SPAN[i];
+                    jog_hi[i] = out[i] + JOG_SPAN[i] > LIM_HI[i] ? LIM_HI[i] : out[i] + JOG_SPAN[i];
+                }
+            }
+            last_rx_ms = now;       /* the host must keep sending L */
         }
         break;
     case '?':
@@ -304,15 +329,22 @@ static void read_inputs(void)
 
 static void move_servos(uint32_t flags)
 {
+    if (unknown) {
+        return;                  /* some servos have no PWM yet */
+    }
     if (latched || ((need_h || (flags & SBP_F_HOLD)) && !local_mode)) {
         freeze();
     } else if (local_mode) {
-        /* Jog: A x -> base, A y -> shoulder, B y -> elbow, B x -> gripper. */
+        /* Jog: A x -> base, A y -> shoulder, B y -> elbow, B x -> gripper,
+         * only while a stick button is held, and only near where it began. */
         static const int MAP[SBP_NSERVO] = { 0, 1, 3, 2 };
         bool hit = false;
-        for (int i = 0; i < SBP_NSERVO; i++) {
+        for (int i = 0; i < SBP_NSERVO && btn; i++) {
             long step = (long)joy[MAP[i]] * JOG_STEP / 1000;
-            jtarget[i] = clamp_servo(i, (long)jtarget[i] + step, &hit);
+            long t = (long)jtarget[i] + step;
+            if (t < jog_lo[i]) { t = jog_lo[i]; hit = true; }
+            if (t > jog_hi[i]) { t = jog_hi[i]; hit = true; }
+            jtarget[i] = (int16_t)t;
         }
         clamped = hit;
     }
@@ -323,7 +355,10 @@ static void move_servos(uint32_t flags)
         if (d < -SLEW_STEP) d = -SLEW_STEP;
         if (d) {
             out[i] = (int16_t)(out[i] + d);
-            servo_write(i, out[i]);
+            if (!servo_write(i, out[i])) {
+                pwm_fault();
+                return;
+            }
         }
     }
 }
@@ -373,24 +408,18 @@ void setup()
         }
     }
 
-    /* Retain all four outputs together or drive none. A warm reset also
-     * needs an explicit switch reset, even if the contact is closed now. */
+    /* After any reset the board knows nothing about the arm: no PWM until the
+     * host sends P. A reset also needs an explicit switch reset (R). */
     unknown = need_h = waiting = true;
     latched = esp_reset_reason() != ESP_RST_POWERON;
     hold = link_lost = local_mode = clamped = false;
+    park_stage = 0;
     rx_len = 0;
     rx_overflow = false;
     status_seq = jseq = 0;
-    bool keep = esp_reset_reason() != ESP_RST_POWERON && kept.magic == KEPT_MAGIC &&
-                kept.check == kept_check();
     for (int i = 0; i < SBP_NSERVO; i++) {
-        keep = keep && kept.out[i] >= LIM_LO[i] && kept.out[i] <= LIM_HI[i];
+        out[i] = jtarget[i] = HOME[i];
     }
-    kept.magic = 0;
-    for (int i = 0; i < SBP_NSERVO; i++) {
-        out[i] = jtarget[i] = keep ? kept.out[i] : HOME[i];
-    }
-    if (keep) enable_servos();
 
     send_info();
 }
@@ -399,7 +428,8 @@ void loop()
 {
     static uint32_t next = millis();
     /* A late J must not refresh the watchdog before it has fired. */
-    if (!need_h && !local_mode && millis() - last_rx_ms > SBP_LINK_MS) {
+    if ((local_mode || !need_h) && millis() - last_rx_ms > SBP_LINK_MS) {
+        local_mode = false;
         link_lost = need_h = true;
         freeze();
     }
@@ -415,6 +445,7 @@ void loop()
     }
 
     read_inputs();
+    park_tick(now);
     uint32_t flags = flags_now();
     move_servos(flags);
     flags = flags_now();

@@ -30,9 +30,10 @@ counted; it never moves a servo.
 | Line | Meaning |
 |---|---|
 | `J,<seq>,<s1>,<s2>,<s3>,<s4>*HH` | servo targets in tenths of a degree (900 = 90°); servos are base, shoulder, elbow, gripper |
-| `H` | hold: freeze the servos where they are. Also the host's acknowledgement after a stop, see below |
-| `R` | resume after an E-stop; only accepted once the switch is closed |
-| `L` | local jog mode: the joysticks drive the servos directly (bring-up only) |
+| `H` or `H,<seq>` | hold: freeze the servos where they are. Also the host's acknowledgement after a stop, see below. A number comes back in `jseq`, so the host can tell which status lines were made after it |
+| `R` | resume after an E-stop or a reset; only accepted once the switch is closed |
+| `P*HH` | the empty arm stands at the rest pose (`HOME` in `sbproto.h`): bring the servos up, one at a time. Only with a checksum, only with the switch closed and not latched, and only from a board with no pose |
+| `L` | local jog, bring-up only. The host must keep sending `L`. A stick button must be held, and the servos stay within a short range of where the jog began. When the `L` lines stop, the jog ends and the board is in LINK |
 | `?` | print the I line |
 
 `J` always needs a checksum. The single-letter commands may also be typed by
@@ -45,7 +46,7 @@ hand without one.
 - `a1..a4`: the angles the servos are being driven to right now, in tenths of a degree, after the slew limit
 - `ax ay bx by`: joysticks, -1000..1000, with the centre calibrated at boot (keep hands off the sticks while the board starts)
 - `btn`: bit 0 = joystick A button (clutch), bit 1 = joystick B button
-- `jseq`: the sequence number of the last J line accepted
+- `jseq`: the sequence number of the last J line, or numbered H line, accepted
 - `bad`: count of lines dropped for a bad checksum or bad format
 
 `flags` bits:
@@ -59,6 +60,7 @@ hand without one.
 | 0x10 | CLAMPED | the last target hit a servo limit |
 | 0x20 | HOLD | the host sent `H` |
 | 0x40 | WAITING | no `H` since boot |
+| 0x80 | UNKNOWN | no pose: after any reset, and after a failed PWM call. No PWM on at least one servo. Only `P` ends it |
 
 `I,surgbot_arm,<proto>,<lo1>,<hi1>,...,<lo4>,<hi4>*HH` is sent at boot and
 on `?`. It reports the protocol version and each servo's limits.
@@ -79,9 +81,14 @@ on `?`. It reports the protocol version and each servo's limits.
    are reported in the I line.
 5. **Slew limit.** A servo moves at most 2.5° per 10 ms (250°/s), so no
    target can make the arm jump.
-6. **Resets.** A reset without power loss keeps the servos where they were.
-   After a power-on the position is unknown (these servos do not report it),
-   so switching the power on drives the arm to its rest pose: keep clear.
+6. **Resets.** After any reset the board knows nothing about the arm (these
+   servos do not report their position), so all four outputs stay off. A reset
+   also latches, so `R` is needed too. Then `P` brings the servos up one at a
+   time at the rest pose. Park only with the arm standing there, empty and
+   supported, and with the servo adapter unplugged until the park has been
+   confirmed: a servo jumps to its first angle. A failed PWM call counts as a
+   reset. The board cannot see servo power and cannot see a stalled servo.
+7. **Local jog** ends by itself when the host stops sending `L`.
 
 "Freeze" keeps the PWM on at the current angle, so the servos hold the arm
 up instead of letting it drop. The RGB LED shows the state:
@@ -112,16 +119,22 @@ python3 host/tools/armlink.py monitor /dev/pts/6
    `arduino-cli compile --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M -u -p COM5 firmware/surgbot_arm`
    (board connected through its native USB port).
    To find the port, run `python host/tools/armlink.py ports`.
-2. If the E-stop is not wired yet, connect GPIO40 to GND with a jumper.
-   Otherwise the board stays latched, which is the safe default.
+2. Wire the stop switch before the first power-on: GPIO40 and GND, normally
+   closed. A jumper is not a stop switch while the servos are powered.
+   Without the switch closed the board stays latched, which is the safe default.
 3. `python host/tools/armlink.py monitor COM5` shows the joystick values;
    check each stick's direction.
-4. After a power loss the board keeps every servo off until `python host/tools/armlink.py park COM5`
-   confirms the empty arm at rest. The whole first run is in [first-run.md](first-run.md).
-5. Find the real joint limits with `python host/tools/armlink.py jog COM5`.
-   Move each joint slowly until it is about to touch something and note the
-   angle. Put the results in `SB_LIMITS` of `qnx/scripts/arm.conf`; the board's own
-   travel is `LIM_LO` / `LIM_HI` in `firmware/surgbot_arm/sbproto.h`.
+4. After any reset, flash, USB replug or loss of servo power the board has no
+   pose and keeps every servo off. Run `python host/tools/armlink.py park COM5`
+   with the servo adapter unplugged and the empty arm at rest on a support. Plug
+   the adapter in only after `park` says so. The whole first run is in
+   [first-run.md](first-run.md).
+5. Find the real joint limits with `python host/tools/armlink.py calib COM5`.
+   It moves slowly, in a small range, and records only angles the board reported
+   back. `armconf.py` turns the result into `SB_LINKS`, `INVERT`, `Q90`, `GRIP`
+   and `SB_LIMITS` for `qnx/scripts/arm.conf`. Do not copy raw servo angles into
+   `SB_LIMITS`: those are joint angles, servo = 90 + sign * (joint - q90). The
+   board's own travel is `LIM_LO` / `LIM_HI` in `firmware/surgbot_arm/sbproto.h`.
 6. `python host/tools/armlink.py wave COM5 --servo 2` tests follow mode:
    one servo sways ±10° around 90°.
 
@@ -167,4 +180,10 @@ With no hardware, use the simulated board instead. `fw_sim --pty` prints a
   controller and a killed cell keeper each hold the arm and the gripper exactly
 - B is refused while a cause remains, and is counted as refused
 - after the cause is gone it takes a fresh B, and the cycle goes on from the same place
+- a board reset leaves the board with no pose; it is parked again by the test
+  fixture, the hold needs a fresh B, and the jaws never close first
+- a new controller (killed and restarted) and a restarted driver forget the old
+  step, keep the pose and keep the jaws as they were
+- every sample is checked, at both places, against the rule below
+- start without arm.conf, or with a number missing, is refused in words
 - the gripper opens only low over the table, at a placement

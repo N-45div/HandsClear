@@ -12,10 +12,12 @@
  *
  *   host -> arm
  *     J,<seq>,<s1>,<s2>,<s3>,<s4>   servo targets, tenths of a degree (0..1800)
- *     H                              hold: freeze the servos where they are
+ *     H[,<seq>]                      hold: freeze the servos where they are. A seq is
+ *                                    echoed in jseq, like the seq of a J
+ *     L                              local jog: while L keeps coming, a held button
+ *                                    lets the sticks move the servos a little
  *     R                              resume after an E-stop (switch released)
- *     P*HH                           confirm empty arm parked at HOME after power loss
- *     L                              local jog mode (joysticks drive servos)
+ *     P*HH                           the arm stands empty at HOME: bring the servos up, one by one
  *     ?                              print the I line
  *
  *   arm -> host, every 10 ms
@@ -24,7 +26,7 @@
  *       ax..by   joysticks, -1000..1000, centre calibrated at boot
  *       btn      SBP_BTN_* bits
  *       flags    SBP_F_* bits
- *       jseq     seq of the last J frame accepted
+ *       jseq     seq of the last J (or numbered H) accepted
  *       bad      lines dropped for a bad checksum or format (wraps at 65536)
  *
  *   arm -> host, at boot and on '?'
@@ -58,11 +60,14 @@
 #define SBP_F_HOLD      0x20u      /* host sent H */
 #define SBP_F_WAITING   0x40u      /* no H since boot: J is ignored */
 
-#define SBP_F_UNKNOWN   0x80u      /* no saved pose, PWM off until parked */
+#define SBP_F_UNKNOWN   0x80u      /* no pose: after any reset, or a PWM fault. PWM off until P */
 
 /* Servo travel on this board, tenths of a degree. */
 static const int16_t LIM_LO[SBP_NSERVO] = { 200, 100, 600, 300 };
 static const int16_t LIM_HI[SBP_NSERVO] = { 1600, 1300, 1780, 1500 };
+/* Rest pose: upper arm vertical, forearm level (measured 2026-12-10). The only
+ * pose the board takes on after a park. */
+static const int16_t HOME[SBP_NSERVO]   = { 900, 450, 1420, 900 };
 
 /* XOR of n bytes. */
 static inline uint8_t sbp_xor(const char *s, size_t n)

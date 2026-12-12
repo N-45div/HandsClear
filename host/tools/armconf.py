@@ -15,6 +15,11 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     cal = json.load(open(sys.argv[1]))
+    # devarm drives servo 1 to 4 as base, shoulder, elbow, gripper: GPIO42, 41, 47, 21.
+    want = {"base": 42, "shoulder": 41, "elbow": 47, "gripper": 21}
+    if cal.get("pins_by_joint") != want:
+        sys.exit("The calibration was made with other servo pins (%s).\nThe software needs %s.\n"
+                 "Swap the plugs and calibrate again." % (cal.get("pins_by_joint"), want))
     # joint angle at the pose that was marked (base ahead, upper arm up, forearm level)
     joints = [("base", "fwd", "left_is_plus", 0), ("shoulder", "vert", "back_is_plus", 90),
               ("elbow", "level", "up_is_plus", -90)]

@@ -97,9 +97,17 @@ class Board:
         self.buf = b""
         self.info = None
         self.status = None
+        self.status_at = 0.0
         time.sleep(0.2)
         self.ser.reset_input_buffer()
         self.send("?")
+
+    def fresh(self):
+        """Forget everything received so far: only what the board says from now on counts."""
+        self.ser.reset_input_buffer()
+        self.buf = b""
+        self.status = None
+        self.status_at = 0.0
 
     def send(self, text):
         if not text.endswith("\n"):
@@ -122,6 +130,7 @@ class Board:
                 print("\nboard: " + body)
         if newest:
             self.status = newest
+            self.status_at = time.time()
         return newest
 
     def wait_status(self, secs=2.0):
@@ -145,17 +154,31 @@ def cmd_park(a):
     b = Board(a.port)
     st = b.wait_status()
     if not st["flags"] & 0x80:
-        sys.exit("Board already has a pose. Leave it held.")
+        sys.exit("The board already has a pose. Leave it held.")
     if st["flags"] & 3:
         sys.exit("Close the stop switch and run resume first.")
     show(st)
-    if input("\nServo power off, arm empty and aligned at these angles? Type PARK: ") != "PARK":
-        sys.exit("PWM still off.")
+    print("\n\nBefore you go on:")
+    print("  - the 5 V servo adapter is NOT plugged in")
+    print("  - the arm is empty and stands in the rest pose on its support")
+    print("  - your hands are away from the arm")
+    if input("Type PARK to start the signal to the servos: ") != "PARK":
+        sys.exit("The servos stay off.")
+    b.fresh()
     b.send(finish("P"))
-    time.sleep(0.2)
-    if b.wait_status()["flags"] & 0x80:
-        sys.exit("Pose still unknown. Leave servo power off.")
-    print("Park confirmed. PWM on.")
+    end = time.time() + 10
+    st = None
+    while time.time() < end:
+        if b.poll():
+            st = b.status
+            if not st["flags"] & 0x80:
+                break
+    if st is None or st["flags"] & 0x80:
+        sys.exit("The board did not bring the servos up. Leave the adapter out and read docs/first-run.md.")
+    if st["flags"] & 3:
+        sys.exit("The stop switch opened. Leave the adapter out.")
+    print("Parked. The signal is on at the rest pose.")
+    print("Keep your hands away. Now plug in the servo adapter.")
 
 
 def cmd_monitor(a):
@@ -175,20 +198,25 @@ def cmd_jog(a):
     b = Board(a.port)
     st = b.wait_status()
     if st["flags"] & 0x80:
-        sys.exit("No saved pose: run park first (docs/first-run.md)")
+        sys.exit("No pose: run park first (docs/first-run.md)")
     if st["flags"] & 0x02:
         sys.exit("E-stop is latched: close the switch, run 'resume', then jog")
-    b.send("L")
-    print("local jog: A left/right = base, A up/down = shoulder,")
-    print("           B up/down = elbow, B left/right = gripper.  Ctrl+C to stop.")
-    print("Move each joint slowly to where it is about to touch something and")
-    print("note the angle: those are the real limits.")
+    print("Local jog. The arm moves only while you hold a stick button down, slowly,")
+    print("and only 50/30/40/40 degrees (base, shoulder, elbow, gripper) from where it is now.")
+    print("A left/right = base, A up/down = shoulder, B up/down = elbow, B left/right = gripper.")
+    print("No block in the jaws, hands clear, adapter plug in reach. Ctrl+C to stop.")
     last = 0
     try:
         while True:
-            if b.poll() and time.time() - last > 0.1:
+            b.send("L")             # the board stops by itself when these stop
+            b.poll()
+            if b.status and time.time() - last > 0.1:
                 show(b.status)
                 last = time.time()
+            if b.status and b.status["flags"] & 0x87:
+                print("\nThe board stopped (%s)." % flag_text(b.status["flags"]))
+                return 1
+            time.sleep(0.04)
     except KeyboardInterrupt:
         b.send("H")
         print("\nheld.")
@@ -251,104 +279,157 @@ def getkey(timeout):
                 return k
             time.sleep(0.005)
         return None
+    import atexit
+    import os
     import select
     import termios
     import tty
     fd = sys.stdin.fileno()
-    old = termios.tcgetattr(fd)
-    try:
+    if not getattr(getkey, "old", None):
+        # Once for the whole run: switching back and forth would drop typed keys.
+        getkey.old = termios.tcgetattr(fd)
+        atexit.register(termios.tcsetattr, fd, termios.TCSADRAIN, getkey.old)
         tty.setcbreak(fd)
-        r, _, _ = select.select([sys.stdin], [], [], max(timeout, 0))
-        if not r:
-            return None
-        k = sys.stdin.read(1)
-        if k == "\x1b":
-            seq = sys.stdin.read(2)
-            return {"[D": "LEFT", "[C": "RIGHT", "[A": "UP", "[B": "DOWN"}.get(seq)
-        return k
-    finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    r, _, _ = select.select([fd], [], [], max(timeout, 0))
+    if not r:
+        return None
+    k = os.read(fd, 1).decode("ascii", "replace")
+    if k == "\x1b":
+        seq = ""
+        while select.select([fd], [], [], 0.02)[0] and len(seq) < 2:
+            seq += os.read(fd, 1).decode("ascii", "replace")
+        return {"[D": "LEFT", "[C": "RIGHT", "[A": "UP", "[B": "DOWN"}.get(seq)
+    return k
+
+
+class Fault(Exception):
+    pass
+
+
+# How far calibration may move each joint from the pose it starts in (tenths of a degree).
+CAL_SPAN = [500, 300, 400, 400]
+RAMP = 3                      # tenths of a degree per 20 ms tick: 15 degrees a second
+SLOTS = {"base": 42, "shoulder": 41, "elbow": 47, "gripper": 21}   # GPIO of servo slot 1..4
 
 
 class Driver:
-    """Streams J lines so the board follows self.t (tenths of a degree)."""
+    """Streams J lines so the board follows self.goal (tenths of a degree), slowly.
+    It stops with Fault if the board stops, and keeps the link alive during questions."""
 
     def __init__(self, board):
         self.b = board
         self.seq = 1
         self.t = list(board.status["servo"])
+        self.goal = list(self.t)
+        self.lo = [max(0, v - w) for v, w in zip(self.t, CAL_SPAN)]
+        self.hi = [min(1800, v + w) for v, w in zip(self.t, CAL_SPAN)]
+        getkey(0)            # keys are read one by one from here on
+        board.fresh()
         board.send("H")      # the board ignores J until it has seen an H
+        end = time.time() + 2
+        while time.time() < end and not (board.poll() and board.status["flags"] & 0x20):
+            pass
+        if not board.status or board.status["flags"] & 0x20 == 0:
+            raise Fault("the board did not accept the hold")
 
     def tick(self):
+        st = self.b.status
+        if st["flags"] & 0x87:
+            raise Fault("the board stopped: " + flag_text(st["flags"]))
+        for i in range(4):
+            d = max(-RAMP, min(RAMP, self.goal[i] - self.t[i]))
+            self.t[i] += d
         self.b.ser.write(make_j(self.seq, self.t).encode("ascii"))
         self.seq += 1
+        before = time.time()
         self.b.poll()
+        if time.time() - self.b.status_at > 0.5:
+            raise Fault("no status from the board")
+        time.sleep(max(0, 0.02 - (time.time() - before)))
 
     def settle(self, secs):
         end = time.time() + secs
         while time.time() < end:
             self.tick()
-            time.sleep(0.02)
 
     def goto(self, i, v10):
-        self.t[i] = int(v10)
-        # wait until the slew-limited servo is there (or close enough)
-        end = time.time() + 3
+        self.goal[i] = max(self.lo[i], min(self.hi[i], int(v10)))
+        end = time.time() + 20
         while time.time() < end:
             self.tick()
-            if abs(self.b.status["servo"][i] - self.t[i]) <= 5:
-                break
-            time.sleep(0.02)
+            if self.t[i] == self.goal[i] and abs(self.b.status["servo"][i] - self.goal[i]) <= 5:
+                return
+        raise Fault("a servo did not arrive")
 
-    def wiggle(self, i, amp10=60):
-        c = self.t[i]
+    def wiggle(self, i, amp10=40):
+        c = self.goal[i]
         t0 = time.time()
         while time.time() - t0 < 3.0:
-            self.t[i] = int(c + amp10 * math.sin(2 * math.pi * (time.time() - t0) / 1.5))
+            self.goal[i] = int(c + amp10 * math.sin(2 * math.pi * (time.time() - t0) / 3.0))
+            self.t[i] = self.goal[i]
             self.tick()
-            time.sleep(0.02)
-        self.t[i] = c
-        self.settle(0.5)
+        self.goto(i, c)
+
+    def ask(self, prompt, options=None):
+        """A line typed by the user, with the link kept alive while waiting."""
+        sys.stdout.write(prompt)
+        sys.stdout.flush()
+        word = ""
+        while True:
+            self.tick()
+            k = getkey(0)
+            if k in ("\r", "\n"):
+                print()
+                if options is None or word.strip().lower() in options:
+                    return word.strip().lower()
+                sys.stdout.write(prompt)
+                sys.stdout.flush()
+                word = ""
+            elif k in ("\x03",):
+                raise KeyboardInterrupt
+            elif k in ("\x08", "\x7f"):
+                word = word[:-1]
+            elif k and len(k) == 1 and k.isprintable():
+                word += k
+                sys.stdout.write(k)
+                sys.stdout.flush()
 
     def jog(self, i, marks, help_text):
-        """Keyboard jog of slot i. marks: {key: description}. Returns {key: angle10}."""
+        """Keyboard jog of slot i. marks: {key: description}. Returns {key: angle10},
+        the angles the board reported back, once the servo had arrived."""
         print(help_text)
-        print("  keys: a/d or <-/-> = 1 deg,  A/D = 5 deg,  " +
+        print("  keys: a/d or <-/-> = 1 deg,  A/D = 3 deg,  " +
               ",  ".join("%s = %s" % (k, d) for k, d in marks.items()) + ",  q = abort")
+        print("  (the joint can only move %d degrees either way from where it started)" %
+              (CAL_SPAN[i] // 10))
         got = {}
         last = 0
         while len(got) < len(marks):
-            k = getkey(0.02)
-            step = {"a": -10, "LEFT": -10, "d": 10, "RIGHT": 10, "A": -50, "D": 50}.get(k)
+            k = getkey(0)
+            step = {"a": -10, "LEFT": -10, "d": 10, "RIGHT": 10, "A": -30, "D": 30}.get(k)
             if step:
-                self.t[i] = max(0, min(1800, self.t[i] + step))
+                self.goal[i] = max(self.lo[i], min(self.hi[i], self.goal[i] + step))
             elif k in marks:
-                got[k] = self.t[i]
-                sys.stdout.write("\n  %s at %.1f deg\n" % (marks[k], self.t[i] / 10))
+                st = self.b.status
+                if abs(st["servo"][i] - self.goal[i]) > 5 or self.t[i] != self.goal[i]:
+                    sys.stdout.write("\n  not there yet, wait a moment and press again\n")
+                else:
+                    got[k] = st["servo"][i]
+                    sys.stdout.write("\n  %s at %.1f deg\n" % (marks[k], got[k] / 10))
             elif k in ("q", "\x03"):
                 raise KeyboardInterrupt
             self.tick()
             st = self.b.status
             if time.time() - last > 0.1:
-                f = st["flags"]
-                warn = ""
-                if f & 0x10:
+                warn = "  << end of range" if self.goal[i] in (self.lo[i], self.hi[i]) else ""
+                if st["flags"] & 0x10:
                     warn = "  << firmware limit"
-                if f & 0x03:
-                    warn = "  << E-STOP: servos frozen"
                 sys.stdout.write("\r  target %5.1f  servo %5.1f%-30s" %
-                                 (self.t[i] / 10, st["servo"][i] / 10, warn))
+                                 (self.goal[i] / 10, st["servo"][i] / 10, warn))
                 sys.stdout.flush()
                 last = time.time()
         print()
         return got
-
-
-def ask(prompt, options):
-    while True:
-        a = input(prompt).strip().lower()
-        if a in options:
-            return a
 
 
 def cmd_calib(a):
@@ -359,43 +440,58 @@ def cmd_calib(a):
         b.send("H")
         print("\naborted - arm held where it is.")
         return 1
+    except Fault as f:
+        b.send("H")
+        print("\nStopped: %s. Nothing was saved. Unplug the servo adapter, find the cause," % f)
+        print("then resume, park and start again (docs/first-run.md).")
+        return 1
 
 
 def calibrate(a, b):
     import json
     st = b.wait_status()
     if st["flags"] & 0x80:
-        sys.exit("No saved pose. See docs/first-run.md before park.")
+        sys.exit("No pose. See docs/first-run.md before park.")
     if st["flags"] & 0x03:
         b.send("R")
         time.sleep(0.3)
         st = b.wait_status()
         if st["flags"] & 0x03:
             sys.exit("E-stop is open: check the switch and retry")
-    pins = [42, 41, 47, 21]
     d = Driver(b)
-    d.settle(0.3)
-    print("\nSurgBot arm calibration.  Keep a hand near the adapter plug:")
-    print("if anything hums loudly or pushes into the frame, pull it out.\n")
+    print("\nSurgBot arm calibration. It moves one servo at a time, slowly, and only a")
+    print("little way from the rest pose. Before you go on:")
+    print("  - no block in the jaws, nothing under or beside the arm, hands out of the way")
+    print("  - the plug of the 5 V servo adapter is in reach: pull it if anything is wrong")
+    print("  - the stop switch is close. It stops this program and the board.")
+    d.ask("Type GO when that is true: ", ("go",))
 
-    # 1. which servo is which
+    # 1. which servo is which. The software needs: base GPIO42, shoulder GPIO41,
+    #    elbow GPIO47, gripper GPIO21, in slots 1 to 4.
+    names = ["base", "shoulder", "elbow", "gripper"]
+    pins = [SLOTS[n] for n in names]
     role = {}
     for i in range(4):
         while True:
-            input("Press Enter, then watch the arm: slot %d (GPIO%d) wiggles +-6 deg..." %
+            d.ask("Press Enter, then watch the arm: slot %d (GPIO%d) wiggles +-4 deg..." %
                   (i + 1, pins[i]))
             d.wiggle(i)
-            r = ask("Which joint moved?  b base / s shoulder / e elbow / g gripper / "
-                    "r repeat: ", "bsegr")
+            r = d.ask("Which joint moved?  b base / s shoulder / e elbow / g gripper / "
+                      "r repeat: ", tuple("bsegr"))
             if r != "r":
                 break
         role[r] = i
     if sorted(role) != ["b", "e", "g", "s"]:
         sys.exit("each joint must move exactly once - got %s; check the wiring" % role)
-    slot = {"base": role["b"], "shoulder": role["s"], "elbow": role["e"],
-            "gripper": role["g"]}
+    for r, i in role.items():
+        want = "bseg".index(r)
+        if i != want:
+            sys.exit("The %s is plugged into slot %d (GPIO%d). The software needs it in slot %d "
+                     "(GPIO%d). Swap the plugs, then run park and calib again." %
+                     (names[want], i + 1, pins[i], want + 1, pins[want]))
+    slot = {n: i for i, n in enumerate(names)}
 
-    cal = {"port": a.port, "pins_by_joint": {k: pins[v] for k, v in slot.items()}}
+    cal = {"port": a.port, "pins_by_joint": dict(SLOTS)}
     LH = {"[": "lowest safe angle", "]": "highest safe angle"}
 
     # 2. base
@@ -403,12 +499,12 @@ def calibrate(a, b):
     m = d.jog(i, {"f": "straight ahead"},
               "\nBASE: turn until the arm points straight ahead (where the gripper "
               "should face at rest), press f.")
-    d.goto(i, m["f"] + 100)
-    s = ask("Base moved +10 deg. Standing behind the arm, did it turn to its LEFT or "
-            "RIGHT?  l/r: ", "lr")
+    d.goto(i, m["f"] + 50)
+    s = d.ask("Base moved +5 deg. Standing behind the arm, did it turn to its LEFT or "
+              "RIGHT?  l/r: ", ("l", "r"))
     d.goto(i, m["f"])
     lim = d.jog(i, LH, "Now turn slowly each way to just before a cable pulls or a part "
-                "touches (or ~70 deg), mark [ and ].  Then it returns to straight ahead.")
+                "touches, mark [ and ].  Then it returns to straight ahead.")
     d.goto(i, m["f"])
     cal["base"] = {"fwd": m["f"], "left_is_plus": s == "l",
                    "lo": min(lim.values()), "hi": max(lim.values())}
@@ -416,13 +512,13 @@ def calibrate(a, b):
     # 3. shoulder
     i = slot["shoulder"]
     m = d.jog(i, {"v": "upper arm vertical"},
-              "\nSHOULDER: move until the orange upper arm stands straight up, press v.")
-    d.goto(i, m["v"] + 100)
-    s = ask("Shoulder moved +10 deg. Did the upper arm lean BACK (away from the gripper) "
-            "or FORWARD?  b/f: ", "bf")
+              "\nSHOULDER: move until the upper arm stands straight up, press v.")
+    d.goto(i, m["v"] + 50)
+    s = d.ask("Shoulder moved +5 deg. Did the upper arm lean BACK (away from the gripper) "
+              "or FORWARD?  b/f: ", ("b", "f"))
     d.goto(i, m["v"])
-    lim = d.jog(i, LH, "Lean it slowly each way to just before the arm or gripper would "
-                "touch the base or table, mark [ and ].")
+    lim = d.jog(i, LH, "Lean it slowly each way, only to just before the arm or gripper would "
+                "come near the base or table, mark [ and ].")
     d.goto(i, m["v"])
     cal["shoulder"] = {"vert": m["v"], "back_is_plus": s == "b",
                        "lo": min(lim.values()), "hi": max(lim.values())}
@@ -432,10 +528,10 @@ def calibrate(a, b):
     m = d.jog(i, {"v": "forearm level"},
               "\nELBOW (upper arm is vertical): move until the forearm is level "
               "(horizontal, pointing forward), press v.")
-    d.goto(i, m["v"] + 100)
-    s = ask("Elbow moved +10 deg. Did the gripper end go UP or DOWN?  u/d: ", "ud")
+    d.goto(i, m["v"] + 50)
+    s = d.ask("Elbow moved +5 deg. Did the gripper end go UP or DOWN?  u/d: ", ("u", "d"))
     d.goto(i, m["v"])
-    lim = d.jog(i, LH, "Move it slowly each way to just before it touches the upper arm, "
+    lim = d.jog(i, LH, "Move it slowly each way to just before it comes near the upper arm, "
                 "base or table, mark [ and ].")
     d.goto(i, m["v"])
     cal["elbow"] = {"level": m["v"], "up_is_plus": s == "u",
@@ -495,7 +591,7 @@ def main():
     c.add_argument("--out", default="arm_calib.json")
     a = ap.parse_args()
     if a.cmd == "wave":
-        a.amp = max(1, min(a.amp, 30))
+        a.amp = max(1, min(a.amp, 15))
     rc = {"ports": cmd_ports, "park": cmd_park, "monitor": cmd_monitor, "jog": cmd_jog, "wave": cmd_wave,
           "resume": cmd_resume, "calib": cmd_calib, "selftest": cmd_selftest}[a.cmd](a)
     sys.exit(rc or 0)

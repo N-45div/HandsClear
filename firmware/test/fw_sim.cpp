@@ -11,7 +11,9 @@
  *                       in real time, e.g. for host/tools/armlink.py or as the
  *                       QNX VM's second serial port. Touch /tmp/fw_sim_estop to
  *                       press the E-stop; write "ax ay bx by btnA btnB" to
- *                       /tmp/fw_sim_joy to move the sticks.
+ *                       /tmp/fw_sim_joy to move the sticks. With the environment variable
+ *                       FW_SIM_PREFIX the files are PREFIX_estop, PREFIX_joy and so on.
+ *                       --unparked: start without a pose, like a board after power-up.
  */
 #include <cstdint>
 #include <cstdio>
@@ -49,8 +51,15 @@ static int digitalRead(int p) { return fake_pin[p]; }
 static int analogRead(int p) { return fake_adc[p]; }
 static void analogReadResolution(int) {}
 static void analogSetPinAttenuation(int, int) {}
-static bool ledcAttach(int, int, int) { return true; }
-static bool ledcWrite(int p, uint32_t d) { fake_duty[p] = d; return true; }
+static bool fake_attached[64];
+static bool fake_pwm_fail;          /* the LEDC calls fail */
+static bool ledcAttach(int p, int, int) { if (fake_pwm_fail) return false; fake_attached[p] = true; return true; }
+static bool ledcWrite(int p, uint32_t d)
+{
+    if (fake_pwm_fail || !fake_attached[p]) return false;
+    fake_duty[p] = d;
+    return true;
+}
 static void rgbLedWrite(int, uint8_t r, uint8_t g, uint8_t b)
 {
     fake_led = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
@@ -86,6 +95,27 @@ struct FakeSerial {
 } Serial;
 
 #include "../surgbot_arm/surgbot_arm.ino"
+
+/* A reset: the PWM hardware is off again, then the sketch starts. */
+static void reboot(int reason)
+{
+    memset(fake_duty, 0, sizeof fake_duty);
+    memset(fake_attached, 0, sizeof fake_attached);
+    fake_reset = reason;
+    setup();
+}
+
+static bool all_duty_zero()
+{
+    for (int i = 0; i < SBP_NSERVO; i++) if (fake_duty[SERVO_PIN[i]]) return false;
+    return true;
+}
+
+static uint32_t home_duty(int i)
+{
+    uint32_t us = 500 + (uint32_t)HOME[i] * 2000 / 1800;
+    return us * ((1u << 14) - 1) / 20000;
+}
 
 /* ---- test helpers ---- */
 static int fails;
@@ -141,7 +171,18 @@ static void follow(int ms, uint16_t &seq, int a, int b, int c, int d)
 
 /* Real-time fake board on a pty: sticks centred, E-stop closed. Pressing the
  * E-stop is simulated by touching /tmp/fw_sim_estop. */
-static int pty_main()
+/* The files that stand for the switch, the sticks and the cable. */
+static const char *ctl(const char *name)
+{
+    static char path[4][200];
+    static int n;
+    const char *prefix = getenv("FW_SIM_PREFIX");
+    char *p = path[n++ % 4];
+    snprintf(p, 200, "%s%s", prefix ? prefix : "/tmp/fw_sim", name);
+    return p;
+}
+
+static int pty_main(bool parked)
 {
     int m = posix_openpt(O_RDWR | O_NOCTTY);
     if (m < 0 || grantpt(m) || unlockpt(m)) {
@@ -164,27 +205,29 @@ static int pty_main()
     timespec t0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     setup();
-    send("P*50\n");     /* test fixture starts empty and parked */
+    if (parked) send("P*50\n");     /* test fixture starts empty and parked */
     bool reset = false;
     for (;;) {
         timespec t;
         clock_gettime(CLOCK_MONOTONIC, &t);
         fake_ms = (uint32_t)((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
-        fake_pin[ESTOP_PIN] = access("/tmp/fw_sim_estop", F_OK) == 0 ? HIGH : LOW;
+        fake_pin[ESTOP_PIN] = access(ctl("_estop"), F_OK) == 0 ? HIGH : LOW;
         /* Sticks and buttons: /tmp/fw_sim_joy holds "ax ay bx by btnA btnB"
          * with sticks in -1000..1000. No file = hands off. */
         static uint32_t joy_check;
         if (fake_ms - joy_check >= 20) {
             joy_check = fake_ms;
-            Serial.disconnected = access("/tmp/fw_sim_disconnect", F_OK) == 0;
-            bool reboot = access("/tmp/fw_sim_reset", F_OK) == 0;
+            Serial.disconnected = access(ctl("_disconnect"), F_OK) == 0;
+            bool reboot = access(ctl("_reset"), F_OK) == 0;
             if (reboot && !reset) {
-                fake_reset = ESP_RST_SW;
-                setup();
+                ::reboot(ESP_RST_SW);
+            }
+            if (!reboot && reset && parked) {
+                send("R\nP*50\n");   /* the owner runs resume and park again */
             }
             reset = reboot;
             int v[6] = { 0, 0, 0, 0, 0, 0 };
-            FILE *f = fopen("/tmp/fw_sim_joy", "r");
+            FILE *f = fopen(ctl("_joy"), "r");
             if (f) {
                 if (fscanf(f, "%d %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) < 4) {
                     memset(v, 0, sizeof v);
@@ -203,7 +246,7 @@ static int pty_main()
 int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "--pty") == 0) {
-        return pty_main();
+        return pty_main(!(argc > 2 && strcmp(argv[2], "--unparked") == 0));
     }
     uint16_t seq = 1;
     for (int p : JOY_PIN) fake_adc[p] = 2048;
@@ -216,10 +259,39 @@ int main(int argc, char **argv)
     sbp_status_t st = last_status();
     send("H\nL\nR\nP\n");
     follow(50, seq, 900, 900, 900, 700);
-    check((last_status().flags & SBP_F_UNKNOWN) && !fake_duty[SERVO_PIN[3]],
-          "no saved pose: no PWM, even on hold, jog, reset or unconfirmed park");
+    check((last_status().flags & SBP_F_UNKNOWN) && all_duty_zero() && !fake_attached[SERVO_PIN[0]],
+          "no pose: all four outputs off, even after hold, jog, reset or an unconfirmed park");
+    send("P*51\n");
+    run(PARK_STEP_MS * 5);
+    check(all_duty_zero(), "a park with a bad checksum does nothing");
+    fake_pin[ESTOP_PIN] = HIGH;
     send("P*50\n");
+    run(PARK_STEP_MS * 5);
+    check(all_duty_zero(), "a park with the stop switch open does nothing");
+    fake_pin[ESTOP_PIN] = LOW;
+    run(50);
+    send("R\n");
     run(20);
+    send("P*50\n");
+    run(10);
+    fake_pin[ESTOP_PIN] = HIGH;
+    run(PARK_STEP_MS * 5);
+    check(!fake_attached[SERVO_PIN[3]] && (last_status().flags & SBP_F_UNKNOWN),
+          "the stop switch during a park ends it, and the arm stays unparked");
+    fake_pin[ESTOP_PIN] = LOW;
+    run(50);
+    send("R\n");
+    run(20);
+    send("P*50\n");
+    run(1);
+    check(fake_attached[SERVO_PIN[0]] && !fake_attached[SERVO_PIN[1]] && (last_status().flags & SBP_F_UNKNOWN),
+          "park: the first servo comes up alone");
+    run(PARK_STEP_MS);
+    check(fake_attached[SERVO_PIN[1]] && !fake_attached[SERVO_PIN[2]], "park: then the next, one by one");
+    run(PARK_STEP_MS * 3);
+    bool duties = true;
+    for (int i = 0; i < SBP_NSERVO; i++) duties = duties && fake_duty[SERVO_PIN[i]] == home_duty(i);
+    check(duties && !(last_status().flags & SBP_F_UNKNOWN), "park: all four servos stand at the rest pose");
     st = last_status();
     check(st.servo[0] == HOME[0] && st.servo[1] == HOME[1] && st.servo[2] == HOME[2] &&
           st.servo[3] == HOME[3], "boot: servos in the rest pose");
@@ -233,6 +305,14 @@ int main(int argc, char **argv)
     send("H\n");
     run(10);
     check(last_status().flags == SBP_F_HOLD, "boot: H accepted, held");
+    {
+        char h[SBP_LINE_MAX];
+        int n = snprintf(h, sizeof h, "H,4242");
+        sbp_finish(h, (size_t)n, sizeof h);
+        send(h);
+        run(10);
+        check(last_status().jseq == 4242, "H with a number: the number comes back in jseq");
+    }
 
     /* follow, with slew limit */
     send_j(seq++, 1000, 900, 900, 900);
@@ -320,44 +400,77 @@ int main(int argc, char **argv)
     fake_pin[38] = HIGH;
     run(30);
 
-    /* local jog */
-    send("L\n");
+    /* local jog: the host keeps sending L, a button is held, and it stays near its start */
+    auto jog = [&](int ms) { for (int t = 0; t < ms; t += 10) { send("L\n"); run(10); } };
+    int16_t j0 = last_status().servo[0];
     fake_adc[JOY_PIN[0]] = 4095;           /* A x full right */
-    run(100);
+    jog(100);
     st = last_status();
-    check((st.flags & SBP_F_LOCAL) && st.servo[0] > 680 && st.servo[0] <= 700 &&
-          fake_led == 0x181000, "local jog: full stick moves base 10 deg in 100 ms, LED yellow");
-    run(2000);
-    check(last_status().servo[0] == 1600, "local jog: stops at the base limit");
+    check((st.flags & SBP_F_LOCAL) && st.servo[0] == j0 && fake_led == 0x181000,
+          "local jog: no button held, no movement, LED yellow");
+    fake_pin[38] = LOW;
+    jog(100);
+    st = last_status();
+    check(st.servo[0] > j0 && st.servo[0] <= j0 + 25, "local jog: a held button moves the base slowly");
+    jog(5000);
+    check(last_status().servo[0] == j0 + JOG_SPAN[0], "local jog: stops 50 degrees from where it began");
     fake_adc[JOY_PIN[0]] = 2048;
     follow(50, seq, 900, 900, 900, 900);
     st = last_status();
-    check((st.flags & SBP_F_LOCAL) && st.servo[0] == 1600, "local jog: J frames are ignored");
+    check((st.flags & SBP_F_LOCAL) && st.servo[0] == j0 + JOG_SPAN[0], "local jog: J frames are ignored");
     fake_adc[JOY_PIN[0]] = 0;
-    send("H\n");
+    run(150);
+    int16_t stopped_at = last_status().servo[0];
     run(100);
     st = last_status();
-    check(!(st.flags & SBP_F_LOCAL) && (st.flags & SBP_F_HOLD) && st.servo[0] == 1600,
+    check(!(st.flags & SBP_F_LOCAL) && (st.flags & SBP_F_LINK) && st.servo[0] == stopped_at,
+          "local jog: a silent host ends it, stopped, however far the stick is pushed");
+    send("H\n");
+    fake_adc[JOY_PIN[0]] = 2048;
+    fake_pin[38] = HIGH;
+    run(30);
+    send("L\n");
+    run(10);
+    send("H\n");
+    fake_adc[JOY_PIN[0]] = 0;
+    run(100);
+    st = last_status();
+    check(!(st.flags & SBP_F_LOCAL) && (st.flags & SBP_F_HOLD),
           "H ends local jog: a pushed stick no longer moves the arm");
     fake_adc[JOY_PIN[0]] = 2048;
 
-    /* resets */
+    /* resets: after any of them the board knows nothing, and all four outputs are off */
     follow(400, seq, 1200, 900, 900, 1050);
-    fake_reset = ESP_RST_SW;
-    setup();
-    follow(100, seq, 900, 900, 900, 700);
-    check(out[0] == 1200 && jtarget[0] == 1200 && out[3] == 1050 && latched && !unknown,
-          "warm reset: keeps the closed grip and waits for reset");
-    send("H\nR\n");
+    reboot(ESP_RST_SW);
+    check(unknown && latched && all_duty_zero(), "warm reset: no pose, latched, all four outputs off");
+    send("H\nL\nR\n");
     follow(50, seq, 900, 900, 900, 700);
-    check(out[3] == 1050, "H before R cannot release the grip");
-    kept.out[0] ^= 1;
-    setup();
-    check(unknown, "reset with a damaged record: no PWM");
-    follow(50, seq, 1200, 900, 900, 900);
-    fake_reset = ESP_RST_POWERON;
-    setup();
-    check(unknown, "power-on: no PWM");
+    check(all_duty_zero(), "warm reset: hold, jog and reset cannot bring a servo up");
+    send("P*50\n");
+    run(PARK_STEP_MS * 5);
+    check(!unknown && out[3] == HOME[3] && fake_duty[SERVO_PIN[3]] == home_duty(3),
+          "warm reset: only a park brings them up, at the rest pose, not at the old pose");
+    reboot(ESP_RST_POWERON);
+    check(unknown && all_duty_zero(), "power-on: no pose, all four outputs off");
+    send("P*50\n");
+    run(PARK_STEP_MS * 5);
+    check(!unknown, "power-on: parked");
+
+    /* a PWM call fails: stop, and no pose */
+    send("H\n");
+    run(20);
+    fake_pwm_fail = true;
+    send_j(seq++, 1000, 900, 900, 900);
+    run(20);
+    check(unknown && latched, "PWM failure: stop and no pose");
+    fake_pwm_fail = false;
+    send("R\n");
+    run(20);
+    send("P*50\n");
+    run(PARK_STEP_MS * 5);
+    check(!unknown, "PWM failure: a park starts again");
+    send("H\n");
+
     fake_adc[JOY_PIN[0]] = 4000;
     setup();
     run(30);

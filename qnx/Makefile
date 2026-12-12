@@ -37,8 +37,8 @@ $(OUT):
 $(OUT)/devarm: devarm/devarm.c $(COMMON) $(KIN) $(LEASE) $(REARM) $(DIARY) common/rearm.h $(HDRS) $(PROTO) | $(OUT)
 	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ devarm/devarm.c $(COMMON) $(KIN) $(LEASE) $(REARM) $(DIARY) $(LDLIBS) $(COMMON_LIBS) -lsecpol
 
-$(OUT)/armctl: armctl/armctl.c $(COMMON) $(KIN) $(HDRS) | $(OUT)
-	$(QCC) $(CFLAGS) -o $@ armctl/armctl.c $(COMMON) $(KIN) $(LDLIBS) $(COMMON_LIBS)
+$(OUT)/armctl: armctl/armctl.c $(COMMON) $(KIN) $(HDRS) $(PROTO) | $(OUT)
+	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ armctl/armctl.c $(COMMON) $(KIN) $(LDLIBS) $(COMMON_LIBS)
 
 $(OUT)/safetymon: safetymon/safetymon.c $(COMMON) $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ safetymon/safetymon.c $(COMMON) $(LDLIBS) $(COMMON_LIBS)

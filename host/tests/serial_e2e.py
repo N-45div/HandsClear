@@ -2,38 +2,56 @@
 
 Run it from WSL, where fw_sim --pty and the QNX VM are reachable:
 
+    export QNX_IP=172.31.1.3                 # the test machine
     host/scripts/deploy.sh
-    scp qnx/scripts/arm.conf root@172.31.1.246:/data/surgbot/arm.conf
+    scp qnx/scripts/arm.conf root@$QNX_IP:/data/surgbot/arm.conf
     python3 host/tests/serial_e2e.py
 
 The test starts the stack itself (own roster file, the numbers in arm.conf, a
-faster cycle). It needs UDP 5105 and 5106 (the dashboard keeps 5005), ssh to the VM, and the fake inputs
-/tmp/fw_sim_joy, /tmp/fw_sim_estop, /tmp/fw_sim_disconnect and /tmp/fw_sim_reset
-of fw_sim. Every sample is checked: the gripper may only open down at a
-placement, and a held arm may not move at all.
+faster cycle). It needs UDP 5115 and 5116 (E2E_PORT) (the dashboard keeps 5005), ssh to the VM
+(QNX_IP, default 172.31.1.246), and the fake inputs /tmp/fw_sim_joy,
+/tmp/fw_sim_estop, /tmp/fw_sim_disconnect and /tmp/fw_sim_reset of a parked
+`fw_sim --pty` (FW_SIM_PREFIX names its files) on the VM's second serial port. Every sample is checked: the
+gripper opens only low over one of the two places and closes only low, and a
+held arm may not move at all.
 """
 import json
+import math
+import os
 from pathlib import Path
 import socket
 import subprocess
 import time
 
-TARGET = "172.31.1.246"
-JOY = Path("/tmp/fw_sim_joy")
-SWITCH = Path("/tmp/fw_sim_estop")
-CUT = Path("/tmp/fw_sim_disconnect")
-BOOT = Path("/tmp/fw_sim_reset")
+TARGET = os.environ.get("QNX_IP", "172.31.1.246")
+PREFIX = os.environ.get("FW_SIM_PREFIX", "/tmp/fw_sim")
+JOY = Path(PREFIX + "_joy")
+SWITCH = Path(PREFIX + "_estop")
+CUT = Path(PREFIX + "_disconnect")
+BOOT = Path(PREFIX + "_reset")
 ESTOP, SAFETY, LINK, REARM, PEOPLE, CAMERA = 1, 2, 4, 8, 16, 32
 CELL = PEOPLE | CAMERA
 LOW = 40            # the pick height of the cycle, as in arm.conf
-PORT = 5105         # own telemetry port: the dashboard keeps 5005
-START = ("cd /data/surgbot && rm -f roster.e2e && CELL_ARGS='-N -f /data/surgbot/roster.e2e' "
-         "SAFETY_ARGS='-w 40000 -m 64' DEVARM_ARGS='-s /dev/ser2' TELEMETRY_ARGS='-P 5105 -L 5106' "
+PLACES = [(130, -50), (130, 50)]
+PORT = int(os.environ.get("E2E_PORT", "5115"))   # own telemetry port (and PORT + 1): the dashboard keeps 5005
+START = ("cd /data/surgbot && CELL_ARGS='-N -f /data/surgbot/roster.e2e' "
+         "SAFETY_ARGS='%s' DEVARM_ARGS='-s /dev/ser2' TELEMETRY_ARGS='-P %d -L %d' " % (os.environ.get("E2E_SAFETY", "-w 40000 -m 64"), PORT, PORT + 1) +
          "ARMCTL_ARGS='-C 130,-50,130,50,40,90 -V 60' ./surgbot-start.sh")
 rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 rx.bind(("172.31.1.1", PORT))
 rx.settimeout(3)
 last_grip = None
+released = set()    # the places where the jaws were opened
+pose_jump = False   # the board was reset: its pose changes without a move
+
+
+def start(fresh):
+    """Start the stack on the target. fresh: forget who is inside."""
+    rc, out = vm(("rm -f /data/surgbot/roster.e2e; " if fresh else "") + START)
+    check(rc == 0, "the stack starts with the numbers of arm.conf: " + out[-80:].replace("\n", " "))
+    time.sleep(2)
+    if fresh:
+        vm("echo override unknown >/dev/cell")     # nobody is in the cell: the keeper starts with "unknown"
 
 
 def vm(script, timeout=40):
@@ -73,9 +91,16 @@ def receive():
         c = json.loads(data)["ctl"]
         if not c.get("driver") or c["backend"] != 1:
             raise RuntimeError("serial driver unavailable")
-        # The gripper opens only low over the table, at a placement.
-        if last_grip is not None and c["grip"] < last_grip - 1e-4 and c["tipm"][2] > LOW + 6:
-            raise RuntimeError(f"gripper opened at height {c['tipm'][2]:.0f} mm")
+        # The gripper opens only low over a place, and closes only low.
+        if last_grip is not None and not pose_jump:
+            x, y, z = c["tipm"]
+            near = [i for i, (px, py) in enumerate(PLACES) if math.hypot(x - px, y - py) < 8]
+            if c["grip"] < last_grip - 1e-4:
+                if z > LOW + 6 or not near:
+                    raise RuntimeError(f"gripper opened at x {x:.0f}, y {y:.0f}, z {z:.0f} mm")
+                released.add(near[0])
+            if c["grip"] > last_grip + 1e-4 and (z > LOW + 6 or not near):
+                raise RuntimeError(f"gripper closed at x {x:.0f}, y {y:.0f}, z {z:.0f} mm")
         last_grip = c["grip"]
         return c
     raise TimeoutError("no telemetry from target")
@@ -105,9 +130,13 @@ def watch(duration, mask, pose=None):
             return c
 
 
-def stop_at(mask, what):
-    """A stop is in force: from its first sample on, nothing may move."""
+def stop_at(mask, what, board_lag=0.0):
+    """A stop is in force: from its first sample on, nothing may move. After a
+    cut cable the board needs a moment to notice, and may still finish its slew."""
     c = until(lambda f: f["hold"] & mask == mask and f["hold"] != 0, what)
+    if board_lag:
+        time.sleep(board_lag)
+        c = receive()
     return watch(0.6, c["hold"], c)
 
 
@@ -155,15 +184,30 @@ def reset_board(still):
 
 
 
+def refused_start(what, script, words):
+    rc, out = vm(script)
+    check(rc != 0 and words in out,
+          what + ": refused in words (" + out.strip().splitlines()[0][:60] + ")")
+
+
 def run():
     joy()
     check(vm("ls /data/surgbot/arm.conf")[0] == 0, "arm.conf is on the target")
     check(vm("/data/surgbot/bin/armctl -K -C 900,0,130,50,40,90")[0] != 0,
           "a point out of reach is refused before anything starts")
-    rc, out = vm(START)
-    check(rc == 0, "the stack starts with the numbers of arm.conf: " + out[-80:].replace("\n", " "))
-    time.sleep(2)
-    vm("echo override unknown >/dev/cell")     # nobody is in the cell: the keeper starts with "unknown"
+    check(vm("cd /data/surgbot; DEVARM_ARGS='-s /dev/ser2' SB_LIMITS=-65,65,30,115,-150,-60 SB_LINKS=55,110,120 "
+             "./bin/devarm -s /dev/ser2")[0] != 0, "devarm refuses a serial arm without the numbers")
+    vm("cd /data/surgbot; mv arm.conf arm.conf.off")
+    try:
+        refused_start("no arm.conf", "cd /data/surgbot; DEVARM_ARGS='-s /dev/ser2' ./surgbot-start.sh", "arm.conf")
+    finally:
+        vm("cd /data/surgbot; mv arm.conf.off arm.conf")
+    vm("cd /data/surgbot; grep -v '^PICK=' arm.conf > arm.conf.short; cp arm.conf arm.conf.off; cp arm.conf.short arm.conf")
+    try:
+        refused_start("PICK missing", "cd /data/surgbot; DEVARM_ARGS='-s /dev/ser2' ./surgbot-start.sh", "PICK")
+    finally:
+        vm("cd /data/surgbot; cp arm.conf.off arm.conf")
+    start(True)
     c = until(lambda f: f["hold"] in (REARM, ESTOP | REARM) and f["pid"], "serial starts held for a human", 15)
     if c["hold"] & ESTOP:         # a board left latched by an earlier run
         reset_board(c)
@@ -178,13 +222,17 @@ def run():
     joy()
 
     # A person signs in while a block is carried.
-    carrying()
+    old = carrying()
     command("in maya 2468")
     c = until(lambda f: f["hold"] & PEOPLE, "sign-in holds the arm for people")
     c = watch(0.6, PEOPLE | REARM, c)
     press(PEOPLE, c)
+    joy(b=1)                          # B is held down while she signs out
     command("out maya 2468")
     c = until(lambda f: f["hold"] == REARM, "sign-out: no longer people, still held")
+    c = watch(0.8, REARM, c)
+    check(True, "a B held across the sign-out does not start it")
+    joy()
     c = watch(0.8, REARM, c)
     ref = c
     joy(b=1)
@@ -213,38 +261,41 @@ def run():
     carrying()
     CUT.touch(exist_ok=False)
     try:
-        still = stop_at(LINK, "link loss holds the arm")
+        first = stop_at(LINK, "link loss holds the arm", 0.3)
     finally:
         CUT.unlink()
-    still = until(lambda f: f["hold"] == REARM, "link back: still held")
+    until(lambda f: f["hold"] == REARM, "link back: still held")
+    still = watch(0.8, REARM, first)          # the pose is the one from before the cut
+    joy(b=1)
+    goes_on(still)
+    joy()
+
+    # The board resets with a block in the gripper. It forgets the arm: no
+    # output at all, until it is parked again. Then the jaws may not close.
+    carrying()
+    BOOT.touch(exist_ok=False)
+    global pose_jump
+    pose_jump = True
+    try:
+        until(lambda f: f["hold"] & REARM, "board reset holds the arm")
+        time.sleep(0.5)
+    finally:
+        BOOT.unlink()                   # the simulated owner parks it again
+    still = until(lambda f: f["hold"] == REARM, "board back and parked: held for a human", 15)
+    pose_jump = False
     still = watch(0.8, REARM, still)
     joy(b=1)
     goes_on(still)
     joy()
 
-    # The board reboots with a block in the gripper: it keeps the grip, and
-    # like after the stop switch only a fresh B releases it.
-    carrying()
-    BOOT.touch(exist_ok=False)
-    try:
-        until(lambda f: f["hold"] & REARM, "board reboot holds the arm")
-        time.sleep(0.5)
-    finally:
-        BOOT.unlink()
-    still = until(lambda f: f["hold"] == ESTOP | REARM and f["grip"] > 0.99, "board back, the grip kept")
-    still = watch(0.8, ESTOP | REARM, still)
-    reset_board(still)
-    joy(b=1)
-    goes_on(still)
-    joy()
-
     # The controller dies. A B held since before cannot release the new one.
-    carrying()
+    old = carrying()
     joy(b=1)
     watch(0.2, 0)
     command("crash")
     until(lambda f: f["hold"] & REARM, "controller fault latches REARM")
-    still = until(lambda f: f["hold"] == REARM and f["pid"], "new controller, still held")
+    still = until(lambda f: f["hold"] == REARM and f["pid"] not in (0, old["pid"]),
+                  "a new controller, still held")
     watch(0.6, REARM, still)
     check(True, "B held since before the fault is refused")
     joy()
@@ -265,6 +316,27 @@ def run():
     joy(b=1)
     goes_on(still)
     joy()
+
+    # The arm driver dies and the whole stack starts again. The board keeps the
+    # pose. A new controller does not know the old step.
+    old = carrying()
+    before = receive()
+    vm("slay -Q -f -s SIGKILL devarm")
+    start(False)
+    c = until(lambda f: f["hold"] & REARM and f["pid"] not in (0, old["pid"]), "driver restarted, a new controller", 15)
+    c = until(lambda f: f["hold"] == REARM, "held for a human", 15)
+    c = watch(0.8, REARM, c)
+    gap = max(abs(a - b) for a, b in zip(c["tipm"], before["tipm"]))
+    check(gap < 20 and c["grip"] > 0.99, f"the board kept the pose and the closed jaws ({gap:.0f} mm)")
+    joy(b=1)
+    goes_on(c)
+    joy()
+
+    # Both places have been used for a release.
+    deadline = time.monotonic() + 120
+    while len(released) < 2 and time.monotonic() < deadline:
+        receive()
+    check(len(released) == 2, "the jaws opened at both places, and only there")
     print("e2e done")
 
 

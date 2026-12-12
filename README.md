@@ -182,6 +182,8 @@ one more behind, "wait for start", that only a person can clear.
   above all in a glove or behind something. A wrong "clear" leaves the cell as it
   would be with no camera at all.
 - The stop holds the motors where they are. It does not cut their power.
+- The arm has no position sensors. The controller knows only what it told the
+  servos. A servo that stalls or slips is not noticed.
 - Codes travel over the local network in plain text. Whoever has root on the
   controller can clear the list.
 - The lock was built for this one arm. Another arm needs its own driver.
