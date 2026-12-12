@@ -397,7 +397,7 @@ int main(int argc, char **argv)
         put_vec("q", snap.q_cmd.q, SB_NJ);
         put(",");
         put_vec("qm", snap.q_meas.q, SB_NJ);
-        put(",\"grip\":%.2f,", snap.q_meas.grip);
+        put(",\"grip\":%.5f,", snap.q_meas.grip);
         put_vec("tip", snap.tip_cmd, 3);
         put(",");
         put_vec("tipm", snap.tip_meas, 3);

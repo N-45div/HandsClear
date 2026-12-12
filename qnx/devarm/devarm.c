@@ -451,6 +451,7 @@ static void ser_update(uint64_t now, int exchange)
     }
     if (ser.pending || (bh & ~g.board_hold)) {
         hold_arm(SB_HOLD_REARM);
+        sb_rearm_reset(&ser.rearm);
         ser.qn = 0;             /* frames from before the fault never count */
     }
     if (ser.flush) {
@@ -482,12 +483,12 @@ static void ser_update(uint64_t now, int exchange)
     for (unsigned k = 0; exchange && k < ser.qn; k++) {
         const sbp_status_t *f = &ser.q[k];
         int down = (f->btn & SBP_BTN_B) != 0;
-        uint32_t other = (g.hold | bh) & ~(SB_HOLD_REARM | SB_HOLD_ESTOP);
-        if (down && !ser.b_down && (g.hold & SB_HOLD_REARM) && other) {
+        int action = sb_rearm_frame(&ser.rearm, f, g.hold | bh, g.lease.ctl != NULL);
+        if (down && !ser.b_down && (g.hold & SB_HOLD_REARM) && action == SB_WAIT) {
             start_refused(g.hold | bh);
         }
         ser.b_down = down;
-        switch (sb_rearm_frame(&ser.rearm, f, g.hold | bh, g.lease.ctl != NULL)) {
+        switch (action) {
         case SB_RESET_ESTOP:
             if (f->flags & SBP_F_LATCHED) {
                 ser_send("R");
@@ -787,6 +788,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
         if (before != want) {
             /* Never past the edge of a move: REARM is set whenever this was. */
             advance(now, NULL);
+            ser.flush = 1;       /* discard presses queued before sign-out */
             g.hold = (g.hold & ~SB_HOLD_CELL) | want;
             sb_log_rt(SLOG2_INFO, "cell holds 0x%x -> 0x%x", before, want);
         }
@@ -819,6 +821,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
             hold_arm(mask);
         } else {
             advance(now, NULL);
+            if (mask & g.hold) ser.flush = 1;
             g.hold &= ~mask;
             sb_lease_release(&g.lease, ocb, ctp->info.pid, mask & SB_HOLD_SAFETY);
         }

@@ -59,6 +59,9 @@ typedef struct {
     float x1, y1, x2, y2, low, high;
     int   step;              /* place in the cycle, kept over a stop */
     int   settled;
+    int   started, lifting;
+    float speed;
+    float lift[3];           /* first clear the table directly above the start */
     float p[3];              /* moving target */
 } cycle_t;
 
@@ -73,6 +76,11 @@ static void cycle_goal(const cycle_t *c, float goal[3], float *grip)
         { 1, 0, 0 }, { 1, 0, 1 }, { 1, 1, 1 },                  /* pick at 2 */
         { 0, 1, 1 }, { 0, 0, 1 }, { 0, 0, 0 },                  /* place at 1 */
     };
+    if (c->lifting) {
+        memcpy(goal, c->lift, sizeof(c->lift));
+        *grip = c->step == 11 || c->step == 4;
+        return;
+    }
     int i = c->step;
     goal[0] = s[i].second ? c->x2 : c->x1;
     goal[1] = s[i].second ? c->y2 : c->y1;
@@ -83,16 +91,22 @@ static void cycle_goal(const cycle_t *c, float goal[3], float *grip)
 /* Where to begin after a restart. The gripper says whether a block is being
  * carried; it is then put down at the nearer point. If not, the block lies at
  * the nearer point, because the empty gripper never crosses between them. */
-static int cycle_start(const cycle_t *c, const sb_joints_t *meas, const float tip[3])
+static void cycle_start(cycle_t *c, const sb_joints_t *meas, const float tip[3])
 {
     float d1 = hypotf(tip[0] - c->x1, tip[1] - c->y1), d2 = hypotf(tip[0] - c->x2, tip[1] - c->y2);
-    int carrying = meas->grip > 0.5f;
-    return d1 <= d2 ? (carrying ? 11 : 0) : (carrying ? 4 : 7);
+    /* Even a partly closed gripper may have a block. Never start by
+     * opening it. Finish closing and put it down at the nearer point. */
+    int carrying = meas->grip > 0.0f;
+    c->step = d1 <= d2 ? (carrying ? 11 : 0) : (carrying ? 4 : 7);
+    c->started = 1;
+    c->lifting = tip[2] < c->high;
+    memcpy(c->lift, tip, sizeof(c->lift));
+    c->lift[2] = c->high;
 }
 
 /* One period of the cycle: move the target along a straight line at constant
  * speed, go to the next step once the arm and the gripper have arrived. */
-static void cycle_step(cycle_t *c, const float tip[3], float *grip)
+static void cycle_step(cycle_t *c, const float tip[3], float actual_grip, float *grip)
 {
     const float dt = (float)(SB_PERIOD_NS * 1e-9);
     float goal[3], want, d[3], len = 0, off = 0;
@@ -103,16 +117,24 @@ static void cycle_step(cycle_t *c, const float tip[3], float *grip)
         off += (goal[i] - tip[i]) * (goal[i] - tip[i]);
     }
     len = sqrtf(len);
-    float k = len > CYC_SPEED * dt ? CYC_SPEED * dt / len : 1.0f;
+    float k = len > c->speed * dt ? c->speed * dt / len : 1.0f;
+    if (want && actual_grip < 0.999f && (c->step == 4 || c->step == 11)) {
+        k = 0;   /* recovery with a partial grip */
+    }
     for (int i = 0; i < 3; i++) {
         c->p[i] += k * d[i];
     }
-    float dg = want - *grip, most = CYC_GRIP * dt;
-    *grip += dg > most ? most : (dg < -most ? -most : dg);
-    if (off < 4.0f && fabsf(want - *grip) < 0.01f) {
+    /* Open only at a placement, after the board reports the low pose.
+     * The serial report is a PWM command, so still allow settling time. */
+    float dg = want - *grip, most = CYC_GRIP * dt * c->speed / CYC_SPEED;
+    if (dg > 0 || (off < 4.0f && (c->step == 6 || c->step == 13))) {
+        *grip += dg > most ? most : (dg < -most ? -most : dg);
+    }
+    if (len <= c->speed * dt && off < 4.0f && *grip == want && fabsf(want - actual_grip) < 0.001f) {
         if (++c->settled >= CYC_SETTLE) {
             c->settled = 0;
-            c->step = (c->step + 1) % CYC_STEPS;
+            if (c->lifting) c->lifting = 0;
+            else c->step = (c->step + 1) % CYC_STEPS;
         }
     } else {
         c->settled = 0;
@@ -268,7 +290,7 @@ int main(int argc, char **argv)
     memcpy(tip_cmd, tip_ref, sizeof(tip_cmd));
     memcpy(hand_raw, tip_ref, sizeof(hand_raw));
     memcpy(tip_meas, tip_ref, sizeof(tip_meas));
-    cyc.step = cycle_start(&cyc, &st.meas, tip_ref);
+    cyc.speed = fminf(vmax, CYC_SPEED);
 
     const double fs = 1e9 / (double)SB_PERIOD_NS;
     sb_lpf3_t lpf;
@@ -348,7 +370,11 @@ int main(int argc, char **argv)
     uint32_t reset_seen = shm->cmd_reset_seq;
     const float tip_step = vmax * (float)(SB_PERIOD_NS * 1e-9);
     int xchg_fail = 0;
-    const float vstep = JOINT_VMAX * (float)(SB_PERIOD_NS * 1e-9);
+    /* Keep the light arm well below the board's slew limit, also on the
+     * approach from an arbitrary initial pose. */
+    float joint_rate = cycle_on && st.backend == SB_BACKEND_SERIAL
+                     ? 0.8f * cyc.speed / CYC_SPEED : JOINT_VMAX;
+    const float vstep = joint_rate * (float)(SB_PERIOD_NS * 1e-9);
 
     /* per-window accumulators */
     float w_lat_max = 0.0f, w_exec_max = 0.0f;
@@ -410,11 +436,20 @@ int main(int argc, char **argv)
             nogo_active = 0;
             was_held = 1;
         } else {
-            if (was_held || (st.input.buttons & SB_BTN_CLUTCH)) {
+            if (was_held || (!cycle_on && (st.input.buttons & SB_BTN_CLUTCH))) {
+                if (was_held) {
+                    qcmd = st.meas;
+                    /* The simulated grip approaches zero asymptotically. */
+                    if (cycle_on && st.backend == SB_BACKEND_SIM && qcmd.grip < 0.001f)
+                        qcmd.grip = 0;
+                }
                 sb_fk(&geom, qcmd.q, tip_ref);
                 memcpy(hand_ref, st.input.hand, sizeof(hand_ref));
                 sb_lpf_reset(&lpf, tip_ref);
                 if (was_held) {
+                    /* The first exchange may precede the first status line. */
+                    if (cycle_on && !cyc.started) cycle_start(&cyc, &qcmd, tip_ref);
+                    memcpy(tip_cmd, tip_ref, sizeof(tip_cmd));
                     memcpy(cyc.p, tip_ref, sizeof(cyc.p));   /* go on from here */
                     cyc.settled = 0;
                 }
@@ -422,7 +457,7 @@ int main(int argc, char **argv)
             }
             float target[3];
             if (cycle_on) {
-                cycle_step(&cyc, tip_cmd, &qcmd.grip);
+                cycle_step(&cyc, tip_meas, st.meas.grip, &qcmd.grip);
                 memcpy(target, cyc.p, sizeof(target));
             } else {
                 for (int i = 0; i < 3; i++) {
