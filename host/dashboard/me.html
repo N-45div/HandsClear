@@ -72,11 +72,14 @@ $("f").addEventListener("submit", async e => {
   if (verb === "in" && name === "unknown") return say("Please use another name.", true);
   if (verb === "in" && who.includes(name)) return say(`${cap(name)} is on the list already. Is that you, or the same name twice?`, true);
   if (verb === "out" && !who.includes(name)) return say(`${cap(name)} is not on the list.`, true);
+  // A sign-out always names a visit: this phone's own, else the one the list shows for that name now.
+  const ends = verb === "out" ? me ? visit : visits[who.indexOf(name)] : "";
+  if (verb === "out" && !/^[0-9a-f]{8}$/.test(ends || "")) return say(`${cap(name)} has no visit mark on the list, so this phone cannot end the visit. Ask the supervisor.`, true);
   let id; try { id = newId(); } catch { return say("This phone cannot make a mark for the request. Stay out.", true); }
   say("Asking the cell…");
-  // A sign-in's id is the id of the visit. A sign-out names the visit it ends (when this phone has the tag), and has its own id.
-  asked = { verb, name, id, visit: verb === "in" ? id : me ? visit : "", base: newest(), until: performance.now() + 3000 };
-  try { if (!(await fetch("/people", { method: "POST", body: `${verb} ${name} ${code} ${id}` + (verb === "out" && asked.visit ? " " + asked.visit : "") })).ok) fail("Check the name and the code."); }
+  // A sign-in's id is the id of the visit. A sign-out names the visit it ends, and has its own id.
+  asked = { verb, name, id, visit: verb === "in" ? id : ends, base: newest(), until: performance.now() + 3000 };
+  try { if (!(await fetch("/people", { method: "POST", body: `${verb} ${name} ${code} ${id}` + (verb === "out" ? " " + asked.visit : "") })).ok) fail("Check the name and the code."); }
   catch { fail("No connection."); }
 });
 
