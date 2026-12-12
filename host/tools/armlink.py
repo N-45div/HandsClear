@@ -204,7 +204,17 @@ def cmd_jog(a):
     print("Local jog. The arm moves only while you hold a stick button down, slowly,")
     print("and only 50/30/40/40 degrees (base, shoulder, elbow, gripper) from where it is now.")
     print("A left/right = base, A up/down = shoulder, B up/down = elbow, B left/right = gripper.")
-    print("No block in the jaws, hands clear, adapter plug in reach. Ctrl+C to stop.")
+    print("Never jog with a block in the jaws. Hands clear, adapter plug in reach. Ctrl+C to stop.")
+    print("Keep every stick button up when it starts: the sticks move nothing until all were seen up.")
+    # One H, now. The board starts a jog only just after an H, and never again by itself.
+    b.fresh()
+    end = time.time() + 2
+    while not (b.status and b.status["flags"] & 0x20):
+        if time.time() > end:
+            sys.exit("The board did not accept the hold. Nothing moved.")
+        b.send("H")
+        b.poll()
+        time.sleep(0.04)
     last = 0
     try:
         while True:
@@ -215,6 +225,9 @@ def cmd_jog(a):
                 last = time.time()
             if b.status and b.status["flags"] & 0x87:
                 print("\nThe board stopped (%s)." % flag_text(b.status["flags"]))
+                if b.status["flags"] & 0x04:
+                    print("The link was lost for a moment, so the jog is over and the arm is held.")
+                print("It does not start again by itself. Run the jog command again if you want to go on.")
                 return 1
             time.sleep(0.04)
     except KeyboardInterrupt:
