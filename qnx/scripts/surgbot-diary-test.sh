@@ -69,8 +69,8 @@ boot()     { sed -n 's/^now .* boot \([0-9]*\)$/\1/p' /dev/history; }
 newest()   { sed -n 's/^\([0-9][0-9]*\) [0-9].*/\1/p' /dev/history | tail -1; }
 
 echo "== the diary starts, and says what it saw"
-real=$(cksum /data/history/* 2>/dev/null)
 ./surgbot-stop.sh; rm -rf $H $R $R.new; rm -f /dev/shmem$BOOT
+real=$(cksum /data/history/* 2>/dev/null)
 stack
 check "it shows its history"                       seen "People list started"
 check "the arm driver's start is in it"            says "Arm driver started"
@@ -120,6 +120,16 @@ check "  the numbers go on, none twice"            numbers
 check "  Lena signed in once"                      [ "$(count 'Lena signed in')" = 1 ]
 check "  and it is the same restart of the machine" [ "$(boot)" = 1 ]
 cell out lena 8642
+
+echo "== the diary is gone or stuck while the arm works: the arm does not notice"
+check "start: the arm works"                       go
+die diary; gone /dev/history
+check "the diary is dead: it still works"          moves
+diary
+slay -Q -f -s SIGSTOP diary
+check "the diary is stopped: it still works"       moves
+slay -Q -f -s SIGCONT diary
+check "  and the diary comes back and listens"     seen "Start accepted"
 
 echo "== more happens while the diary is away than a ring can hold"
 die diary; gone /dev/history

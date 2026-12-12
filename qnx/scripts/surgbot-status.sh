@@ -3,7 +3,7 @@
 # tools that ship with QNX.
 #   surgbot-status.sh [lines]     lines of system log to show (default 25)
 N=${1:-25}
-PROCS="devarm armctl safetymon telemetry aiload"
+PROCS="devarm armctl safetymon telemetry aiload diary"
 
 echo "== cat /dev/surgarm   (the arm driver, a resource manager)"
 cat /dev/surgarm 2>/dev/null || echo "(devarm is not running)"
