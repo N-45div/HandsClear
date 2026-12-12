@@ -21,7 +21,8 @@ Each report carries the target's own clock, read BEFORE the picture was taken,
 so QNX can tell how old the picture is and drop it if it is too old.
 
 Limits, stated plainly: this is an off-the-shelf hand model on a laptop. It can
-miss a hand, above all in a glove or behind something. That is why it is never
+miss a hand, above all in a glove or behind something, and a camera driver that
+hands out old pictures at normal speed is not noticed. That is why it is never
 the thing that lets the arm start.
 """
 import argparse
