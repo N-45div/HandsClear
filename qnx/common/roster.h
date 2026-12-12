@@ -57,7 +57,7 @@ int  sb_roster_seen(sb_roster_t *r);
 /* ---- camera reports ---- */
 enum { SB_CAM_SILENT = 0, SB_CAM_CLEAR, SB_CAM_HAND, SB_CAM_BLIND };
 
-#define SB_CAM_FRESH_MS  500   /* older than this is silence */
+#define SB_CAM_FRESH_MS  800   /* older than this is silence: room for a busy laptop */
 #define SB_CAM_HAND_MS   300   /* a hand seen over this long is a person */
 #define SB_CAM_VETO_MS   400   /* no "clear" is believed this soon after a veto */
 #define SB_CAM_GONE_MS   500   /* ... unless it was out of view for this long between */

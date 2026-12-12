@@ -126,7 +126,7 @@ static void camera(void)
     CHECK(sb_cam_report(&c, "clear 1000", 1060) == -1);    /* repeated */
     CHECK(sb_cam_report(&c, "clear 990", 1060) == -1);     /* older */
     CHECK(sb_cam_report(&c, "clear 5000", 1060) == -1);    /* from the future */
-    CHECK(sb_cam_report(&c, "clear 1010", 1600) == -1);    /* too late */
+    CHECK(sb_cam_report(&c, "clear 1010", 1011 + SB_CAM_FRESH_MS) == -1);    /* too late */
     CHECK(sb_cam_report(&c, "clear", 1060) == -1);
     CHECK(sb_cam_report(&c, "clear 1055x", 1060) == -1);
     CHECK(sb_cam_report(&c, "clear 1055\nhand 1056", 1060) == -1);
@@ -147,7 +147,7 @@ static void camera(void)
     CHECK(sb_cam_report(&c, "hand 2740", 2750) == 0 && sb_cam_person(&c, 2750));
     CHECK(sb_cam_report(&c, "hand 4000", 4010) == 0 && !sb_cam_person(&c, 4010));
     /* Nothing more from the camera: silence, never the last good word. */
-    CHECK(sb_cam_now(&c, 4600) == SB_CAM_SILENT);
+    CHECK(sb_cam_now(&c, 4011 + SB_CAM_FRESH_MS) == SB_CAM_SILENT);
 
     /* A faster second sender says "clear" all the time. The hand still wins. */
     sb_cam_t two = { 0 };
