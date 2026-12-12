@@ -523,6 +523,8 @@ As an exercise, add this to `safehold`:
 2. Two more commands, `release` and `hold`. Remember the OCB that said `release`.
 3. In `io_close_ocb()`, set `hold` again when that OCB closes.
 
+Stop the running `safehold` on the target with `slay safehold` before you copy a new build over it.
+
 ---
 
 ## Summary
