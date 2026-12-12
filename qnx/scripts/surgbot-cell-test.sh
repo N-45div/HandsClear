@@ -43,7 +43,7 @@ settle()
 }
 cell()     { echo "$*" >/dev/cell; } 2>/dev/null
 inside()   { [ "$(head -1 /dev/cell)" = "inside  $1" ]; }
-start()    { echo rearm >/dev/surgarm; } 2>/dev/null
+start()    { "$A" press; } 2>/dev/null     # writes "rearm NUMBER" with the number the arm shows now
 # Refused, still held, and because of the people (or the bits in $1).
 no_start() { ! start && sample && [ $((mask & 8)) = 8 ] && "$A" refused "${1:-16}"; }
 no()       { ! "$@"; }
@@ -60,7 +60,7 @@ stack()    { CELL_ARGS="-N -f $R" SAFETY_ARGS="$SAFETY" DEVARM_ARGS= \
 PEOPLE=16 CELL=48 REARM=8
 
 echo "== nobody knows who is inside"
-rm -f $R
+rm -f $R $R.2 $R.new
 stack
 check "no record: unknown is inside"               inside "1 unknown"
 check "held for people and start button"           settle $((PEOPLE + REARM))
@@ -167,13 +167,61 @@ chmod 300 $S
 cell out sam 1470
 check "he stays inside: the record may not say he left" inside "1 sam"
 check "  held for the people"                      people_held
-check "  the record is reported as not written"    grep -q CANNOT /dev/cell
 die cell; gone /dev/cell; chmod 700 $S
 bg $B/cell -N -f $S/roster -U 204:204; sleep 0.5
-check "restarted: sam is not forgotten"            no inside "0"
+check "restarted: sam is still on the list, exactly" inside "1 sam"
 die cell; gone /dev/cell; rm -rf $S
 bg $B/cell -N -f $R; sleep 0.5
 cell override unknown
+
+echo "== a sign-out that cannot start must leave the record alone"
+# Nothing is replaced, so nothing may be "put back": the good record stays.
+cell in maya 2468; cell in ravi 1357
+check "two inside, written"                        inside "2 maya ravi"
+mkdir $R.new
+cell out ravi 1357
+check "ravi stays inside"                          inside "2 maya ravi"
+check "  the record is still reported as written"  grep -q "record  written" /dev/cell
+die cell; gone /dev/cell; rmdir $R.new
+bg $B/cell -N -f $R; sleep 0.5
+check "restarted: both are still there, no unknown" inside "2 maya ravi"
+
+echo "== two copies of the record"
+# One copy older than the other: a person too many is safe, one too few is not.
+cell out ravi 1357
+check "ravi out, both copies say so"               inside "1 maya"
+cp $R $R.a
+die cell; gone /dev/cell
+cp $R.a $R.2
+bg $B/cell -N -f $R; sleep 0.5
+check "copies that agree"                          inside "1 maya"
+cell in vera 8642
+die cell; gone /dev/cell
+cp $R.a $R.2
+bg $B/cell -N -f $R; sleep 0.5
+check "copies that differ: everybody on either"    inside "2 maya vera"
+cell out vera 8642
+rm -f $R.a
+die cell; gone /dev/cell; rm -f $R
+bg $B/cell -N -f $R; sleep 0.5
+check "only the second copy is left: it is used"   inside "1 maya"
+cell out maya 2468
+
+echo "== a visit ends only by its own id"
+cell in vera 8642 0a1b2c3d
+check "vera is in, with her id"                    grep -q "visits  0a1b2c3d" /dev/cell
+cell out vera 8642 ffffffff
+check "another id does not end the visit"          inside "1 vera"
+cell out vera 8642 0a1b2c3d
+check "her own id does"                            inside "0"
+cell in vera 8642 0a1b2c3d
+cell out vera 8642 0a1b2c3d; cell in vera 8642 11112222
+cell out vera 8642 0a1b2c3d
+check "the old id cannot end the next visit"       inside "1 vera"
+cell out vera 8642
+check "without an id, name and code are enough"    inside "0"
+cell in vera 8642 0A1B2C3D
+check "a malformed id is refused"                  inside "0"
 
 echo "== carrying a block when the controller dies"
 check "start"                                      go
@@ -216,11 +264,12 @@ echo "== damaged record"
 cell in ravi 1357
 die cell; gone /dev/cell
 dd if=/dev/zero of=$R bs=1 count=1 seek=17 conv=notrunc 2>/dev/null
+dd if=/dev/zero of=$R.2 bs=1 count=1 seek=17 conv=notrunc 2>/dev/null
 bg $B/cell -N -f $R; sleep 0.5
 check "unknown is inside"                          inside "1 unknown"
 check "start is refused"                           no_start
 
-rm -f $R $R.new
+rm -f $R $R.2 $R.new $R.a
 ./surgbot-stop.sh
 echo
 echo "$nok ok, $bad FAIL"

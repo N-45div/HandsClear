@@ -33,9 +33,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Only these commands are forwarded to the target.
 ALLOWED = re.compile(
     r"^(ai [0-8]|unsafe [01]|filter [01]|scale (?:[5-9]|[1-9][0-9]|100)|"
-    r"estop|resume|rearm|crash|hang (?:[1-9][0-9]{0,3})|reset)$"
+    r"estop|resume|rearm(?: [0-9a-f]{8})?|crash|hang (?:[1-9][0-9]{0,3})|reset)$"
 )
-PEOPLE = re.compile(r"^(?:in|out) [A-Za-z0-9_-]{1,15} [0-9]{4,8}(?: [0-9a-f]{8})?$")
+PEOPLE = re.compile(r"^(?:in|out) [A-Za-z0-9_-]{1,15} [0-9]{4,8}(?: [0-9a-f]{8}){0,2}$")
 CAMERA = re.compile(r"^(?:clear|hand|blind) [0-9]{1,18}$")
 NOW = re.compile(rb'"t":([0-9]{1,18})[,}]')
 FRAME_MAX = 400_000

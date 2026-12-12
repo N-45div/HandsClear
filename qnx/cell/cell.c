@@ -59,6 +59,7 @@ static struct {
     int          arm_fd;
     uint32_t     told;              /* last hold bits the driver accepted */
     int          unsaved;           /* the file does not say what we know */
+    int          touched;           /* the last save may have replaced a copy on disk */
     uint64_t     retry_ms;
     int          refused;           /* the driver listens to another keeper */
     /* Wrong codes, for each person on the list. Only that person's own code,
@@ -90,7 +91,10 @@ static void say(int severity, const char *fmt, const char *a, const char *b)
 
 /* ---- the record ---- */
 
-static int save(const sb_roster_t *r)
+/* One copy of the record: written whole under another name, then given its
+ * name, and counted only once the directory is on the disk too. The old copy
+ * stays whole until the new one takes its name. */
+static int save_one(const char *path, const sb_roster_t *r)
 {
     sb_roster_t t = *r;
     char tmp[256];
@@ -102,13 +106,12 @@ static int save(const sb_roster_t *r)
     }
     int ok = write(fd, &t, sizeof(t)) == (ssize_t)sizeof(t) && fsync(fd) == 0;
     ok = close(fd) == 0 && ok;
-    /* The old record stays whole until the new one takes its name, and the
-     * new name counts only once the directory is on the disk too. */
-    if (!ok || rename(tmp, c.file) != 0) {
+    if (!ok || rename(tmp, path) != 0) {
         return -1;
     }
+    c.touched = 1;              /* from here on the disk may say something new */
     char dir[256];
-    snprintf(dir, sizeof(dir), "%s", c.file);
+    snprintf(dir, sizeof(dir), "%s", path);
     char *slash = strrchr(dir, '/');
     strcpy(slash ? (slash == dir ? slash + 1 : slash) : dir, slash ? "" : ".");
     fd = open(dir, O_RDONLY);
@@ -120,6 +123,26 @@ static int save(const sb_roster_t *r)
     close(fd);
     errno = e;
     return ok ? 0 : -1;
+}
+
+static void second_copy(char *out, size_t cap)
+{
+    snprintf(out, cap, "%s.2", c.file);
+}
+
+/* The record is kept twice, one after the other, so that at every moment one
+ * copy is whole: the first copy is written and synced, then the second. A
+ * failure after the first rename leaves the two different on disk, and at
+ * start-up different copies mean both lists (see sb_roster_merge). */
+static int save(const sb_roster_t *r)
+{
+    char two[256];
+    second_copy(two, sizeof(two));
+    c.touched = 0;
+    if (save_one(c.file, r) != 0) {
+        return -1;
+    }
+    return save_one(two, r);
 }
 
 /* Write down what we know. While that fails the arm stays held, and whoever
@@ -150,7 +173,9 @@ static int record(void)
         } else {
             sb_log_rt(SLOG2_ERROR, "no note in shared memory either");
         }
-        if (unlink(c.file) != 0 && errno != ENOENT) {
+        char two[256];
+        second_copy(two, sizeof(two));
+        if ((unlink(c.file) != 0 && errno != ENOENT) || (unlink(two) != 0 && errno != ENOENT)) {
             /* A disk that turned read-only: the old record outlives a reboot.
              * Nobody was told "signed in" since (docs/security-policy.md). */
             sb_log_rt(SLOG2_ERROR, "the old record could not be removed");
@@ -162,23 +187,36 @@ static int record(void)
     return -1;
 }
 
-static void load(void)
+static int read_copy(const char *path, sb_roster_t *r)
 {
     char buf[sizeof(sb_roster_t) + 1];
     ssize_t n = -1;
-    int fd = shm_open(UNSAVED, O_RDONLY, 0);
-    if (fd != -1) {
-        close(fd);              /* the last keeper could not write all it knew */
-        fd = -1;
-    } else {
-        fd = open(c.file, O_RDONLY);
-    }
+    int fd = open(path, O_RDONLY);
     if (fd != -1) {
         n = read(fd, buf, sizeof(buf));
         close(fd);
     }
-    if (sb_roster_load(&c.roster, buf, n < 0 ? 0 : (size_t)n) != 0) {
+    return sb_roster_load(r, buf, n < 0 ? 0 : (size_t)n) == 0;
+}
+
+static void load(void)
+{
+    sb_roster_t a, b;
+    int a_ok = 0, b_ok = 0, how;
+    int fd = shm_open(UNSAVED, O_RDONLY, 0);
+    if (fd != -1) {
+        close(fd);              /* the last keeper could not write all it knew */
+    } else {
+        char two[256];
+        second_copy(two, sizeof(two));
+        a_ok = read_copy(c.file, &a);
+        b_ok = read_copy(two, &b);
+    }
+    how = sb_roster_merge(&c.roster, &a, a_ok, &b, b_ok);
+    if (how < 0) {
         say(SLOG2_WARNING, "no valid record%s%s: somebody may be inside", "", "");
+    } else if (how > 0) {
+        say(SLOG2_WARNING, "the two copies of the record differ%s%s: everybody on either is inside", "", "");
     } else if (c.roster.n) {
         say(SLOG2_WARNING, "record read back: %s%s still inside", c.roster.who[0].name,
             c.roster.n > 1 ? " and others" : "");
@@ -287,19 +325,20 @@ static int is_root(resmgr_context_t *ctp)
 
 static int request(resmgr_context_t *ctp, const char *line)
 {
-    char verb[10] = "", name[SB_NAME_MAX + 1] = "", code[SB_CODE_MAX + 1] = "", more;
-    int n = sscanf(line, "%9s %16s %9s %c", verb, name, code, &more);
+    char verb[10] = "", name[SB_NAME_MAX + 1] = "", code[SB_CODE_MAX + 1] = "", visit[10] = "", more;
+    int n = sscanf(line, "%9s %16s %9s %9s %c", verb, name, code, visit, &more);
+    int people = n == 3 || n == 4;      /* in / out NAME CODE [VISIT] */
     sb_roster_t next = c.roster;
     int rc;
 
-    if (c.refused && n == 3) {
+    if (c.refused && people) {
         say(SLOG2_ERROR, "refused%s%s: the arm listens to another keeper", "", "");
         return EBUSY;
     }
-    if (n == 3 && !strcmp(verb, "in")) {
-        rc = sb_roster_enter(&next, name, code);
-    } else if (n == 3 && !strcmp(verb, "out")) {
-        rc = sb_roster_leave(&next, name, code);
+    if (people && !strcmp(verb, "in")) {
+        rc = sb_roster_enter_v(&next, name, code, visit);
+    } else if (people && !strcmp(verb, "out")) {
+        rc = sb_roster_leave_v(&next, name, code, visit);
         if (rc == SB_R_OK || rc == SB_R_CODE) {
             int g = guess_slot(name);
             if (now_ms() < c.guess[g].until_ms) {
@@ -346,10 +385,14 @@ static int request(resmgr_context_t *ctp, const char *line)
     } else {
         /* Going out: the person is inside until the record says otherwise. */
         if (save(&next) != 0) {
-            /* The new name may have been taken before the directory sync
-             * failed: the disk can already say "gone". Put back what we know,
-             * or say that we cannot. */
-            record();
+            /* A copy may have been replaced, so the disk may already say
+             * "gone" though the answer is no. Write what we know again, once;
+             * if that fails too nothing is lost: the other copy still has
+             * him, and two copies that differ mean both lists. If no copy was
+             * replaced the disk is right as it is, and is left alone. */
+            if (c.touched) {
+                (void)save(&c.roster);
+            }
             say(SLOG2_ERROR, "%s stays inside: the record cannot be written%s", name, "");
             return EIO;
         }
@@ -412,6 +455,10 @@ static void format(void)
     PUT("inside  %u", c.roster.n);
     for (uint32_t i = 0; i < c.roster.n; i++) {
         PUT(" %s", c.roster.who[i].name);
+    }
+    PUT("\nvisits ");             /* the sign-in id of each, "-" when it has none */
+    for (uint32_t i = 0; i < c.roster.n; i++) {
+        PUT(" %s", c.roster.who[i].visit[0] ? c.roster.who[i].visit : "-");
     }
     PUT("\ncamera  %s\n", c.camera ? word[sb_cam_now(&c.cam, now_ms())] : "none");
     PUT("driver  %s\n", c.arm_fd == -1 ? "not reached" : c.refused ? "listens to another keeper" : "told");
