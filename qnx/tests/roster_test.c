@@ -85,16 +85,16 @@ static void bad_input(void)
     sb_roster_t back;
     r.n = SB_ROSTER_MAX + 1;
     sb_roster_seal(&r);
-    CHECK(sb_roster_load(&back, &r, sizeof(r)) == -1 && back.n == 1);
+    CHECK(sb_roster_load(&back, &r, sizeof(r)) == -1 && back.n == 1 && !strcmp(back.who[0].name, SB_UNKNOWN));
     r.n = 1;
     memset(r.who[0].name, 'x', SB_NAME_MAX);
     sb_roster_seal(&r);
-    CHECK(sb_roster_load(&back, &r, sizeof(r)) == -1 && back.n == 1);
+    CHECK(sb_roster_load(&back, &r, sizeof(r)) == -1 && back.n == 1 && !strcmp(back.who[0].name, SB_UNKNOWN));
     sb_roster_t nocode = empty();
     sb_roster_enter(&nocode, "maya", "1234");
     nocode.who[0].code[0] = 0;
     sb_roster_seal(&nocode);
-    CHECK(sb_roster_load(&back, &nocode, sizeof(nocode)) == -1 && back.n == 1);
+    CHECK(sb_roster_load(&back, &nocode, sizeof(nocode)) == -1 && back.n == 1 && !strcmp(back.who[0].name, SB_UNKNOWN));
 }
 
 static void unknown_person(void)
@@ -155,7 +155,7 @@ static void camera(void)
     for (uint64_t t = 10000; t < 15000; t += 10) {
         char line[32];
         snprintf(line, sizeof(line), "clear %llu", (unsigned long long)(t - 5));
-        sb_cam_report(&two, line, t);
+        CHECK(sb_cam_report(&two, line, t) == 0);
         if (t % 200 == 0) {
             snprintf(line, sizeof(line), "hand %llu", (unsigned long long)(t - 150));
             CHECK(sb_cam_report(&two, line, t) == 0);
@@ -163,9 +163,55 @@ static void camera(void)
         if (t >= 10000) {
             clear += sb_cam_now(&two, t) == SB_CAM_CLEAR;
             person |= sb_cam_person(&two, t);
+            if (t >= 10600) {
+                CHECK(sb_cam_person(&two, t));      /* and it stays so */
+            }
         }
     }
     CHECK(clear == 0 && person);
+}
+
+static void camera_order(void)
+{
+    /* Reports can arrive out of order. A hand seen from 5000 to 5300 is a
+     * person whichever stamp came first. */
+    sb_cam_t c = { 0 };
+    CHECK(sb_cam_report(&c, "hand 5300", 5310) == 0 && !sb_cam_person(&c, 5310));
+    CHECK(sb_cam_report(&c, "hand 5000", 5320) == 0 && sb_cam_person(&c, 5320));
+    /* Older and apart from the run: not a part of it. */
+    sb_cam_t d = { 0 };
+    CHECK(sb_cam_report(&d, "hand 6000", 6010) == 0);
+    CHECK(sb_cam_report(&d, "hand 5400", 6020) == 0 && !sb_cam_person(&d, 6020));
+    CHECK(sb_cam_report(&d, "hand 6300", 6310) == 0 && sb_cam_person(&d, 6310));
+
+    /* The word is the newest stamp's, not the last to arrive. */
+    sb_cam_t e = { 0 };
+    CHECK(sb_cam_report(&e, "hand 7000", 7010) == 0);
+    CHECK(sb_cam_report(&e, "blind 7100", 7110) == 0 && sb_cam_now(&e, 7110) == SB_CAM_BLIND);
+    CHECK(sb_cam_report(&e, "hand 7050", 7120) == 0 && sb_cam_now(&e, 7120) == SB_CAM_BLIND);
+    CHECK(!sb_cam_person(&e, 7120));
+    /* Same stamp: the hand wins, in either order. */
+    sb_cam_t f = { 0 }, g = { 0 };
+    CHECK(sb_cam_report(&f, "blind 7200", 7210) == 0 && sb_cam_report(&f, "hand 7200", 7210) == 0);
+    CHECK(sb_cam_report(&g, "hand 7200", 7210) == 0 && sb_cam_report(&g, "blind 7200", 7210) == 0);
+    CHECK(sb_cam_now(&f, 7210) == SB_CAM_HAND && sb_cam_now(&g, 7210) == SB_CAM_HAND);
+
+    /* The wait before a "clear" counts from the arrival of any veto, an old
+     * one included. */
+    sb_cam_t h = { 0 };
+    CHECK(sb_cam_report(&h, "hand 8000", 8010) == 0);
+    CHECK(sb_cam_report(&h, "clear 8100", 8110) == 0);
+    CHECK(sb_cam_now(&h, 8010 + SB_CAM_VETO_MS) == SB_CAM_HAND);
+    CHECK(sb_cam_now(&h, 8011 + SB_CAM_VETO_MS) == SB_CAM_CLEAR);
+    CHECK(sb_cam_report(&h, "blind 8000", 8300) == 0);              /* an old one, arriving late */
+    CHECK(sb_cam_now(&h, 8300 + SB_CAM_VETO_MS) == SB_CAM_HAND);    /* the word of the newest stamp */
+    CHECK(sb_cam_now(&h, 8301 + SB_CAM_VETO_MS) == SB_CAM_CLEAR);
+
+    /* A veto goes stale like everything else, one millisecond after the limit. */
+    sb_cam_t k = { 0 };
+    CHECK(sb_cam_report(&k, "hand 9000", 9000) == 0);
+    CHECK(sb_cam_now(&k, 9000 + SB_CAM_FRESH_MS) == SB_CAM_HAND);
+    CHECK(sb_cam_now(&k, 9001 + SB_CAM_FRESH_MS) == SB_CAM_SILENT);
 }
 
 int main(void)
@@ -176,6 +222,7 @@ int main(void)
     bad_input();
     unknown_person();
     camera();
+    camera_order();
     printf(fails ? "roster_test: %d FAILED\n" : "roster_test: all passed\n", fails);
     return fails != 0;
 }

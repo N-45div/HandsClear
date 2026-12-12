@@ -205,18 +205,26 @@ int sb_cam_report(sb_cam_t *c, const char *line, uint64_t now_ms)
             c->clear_ms = t;
             return 0;
         }
-        c->veto = words[i].said;
-        c->veto_at_ms = now_ms;
-        if (t > c->veto_ms) {
+        /* The word belongs to the newest stamp (a hand wins a tie); the
+         * wait before a "clear" counts from when any veto arrived. */
+        if (t > c->veto_ms || (t == c->veto_ms && words[i].said == SB_CAM_HAND) || !c->veto) {
+            c->veto = words[i].said;
             c->veto_ms = t;
         }
-        if (c->veto == SB_CAM_HAND) {
-            if (!c->hand_since_ms || (t > c->hand_last_ms && t - c->hand_last_ms > SB_CAM_GONE_MS)) {
+        c->veto_at_ms = now_ms;
+        if (words[i].said == SB_CAM_HAND) {
+            /* The hand run is every stamp that follows the one before it
+             * within SB_CAM_GONE_MS, in whatever order they arrive. */
+            if (!c->hand_since_ms || t > c->hand_last_ms + SB_CAM_GONE_MS) {
                 c->hand_since_ms = c->hand_last_ms = t;
-            }
-            if (t > c->hand_last_ms) {
-                c->hand_last_ms = t;
-            }
+            } else if (t + SB_CAM_GONE_MS >= c->hand_since_ms) {
+                if (t < c->hand_since_ms) {
+                    c->hand_since_ms = t;
+                }
+                if (t > c->hand_last_ms) {
+                    c->hand_last_ms = t;
+                }
+            }       /* else: older than the run and apart from it */
         }
         return 0;
     }
