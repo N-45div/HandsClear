@@ -296,6 +296,31 @@ int sb_roster_seen(sb_roster_t *r)
     return 1;
 }
 
+/* Kept with its own stamp, in whatever order it arrives. A stamp close to one
+ * that is kept only moves the newest, so the ring holds at least
+ * SB_CAM_HAND_MS + SB_CAM_GONE_MS however fast the reports come. When it is
+ * full the oldest goes, unless the new one is older still. */
+static void hand_add(sb_cam_t *c, uint64_t t)
+{
+    unsigned oldest = 0;
+    if (t > c->hand_newest) {
+        c->hand_newest = t;
+    }
+    for (unsigned i = 0; i < c->hands; i++) {
+        if ((c->hand[i] > t ? c->hand[i] - t : t - c->hand[i]) < SB_CAM_HAND_STEP) {
+            return;
+        }
+        if (c->hand[i] < c->hand[oldest]) {
+            oldest = i;
+        }
+    }
+    if (c->hands < SB_CAM_RING) {
+        c->hand[c->hands++] = t;
+    } else if (t > c->hand[oldest]) {
+        c->hand[oldest] = t;
+    }
+}
+
 int sb_cam_report(sb_cam_t *c, const char *line, uint64_t now_ms)
 {
     static const struct { const char *word; int said; } words[] = {
@@ -335,10 +360,7 @@ int sb_cam_report(sb_cam_t *c, const char *line, uint64_t now_ms)
         }
         c->veto_at_ms = now_ms;
         if (words[i].said == SB_CAM_HAND) {
-            /* Kept with its own stamp, in whatever order it arrives. */
-            unsigned k = c->hands < SB_CAM_RING ? c->hands++ : c->hand_next;
-            c->hand_next = (k + 1) % SB_CAM_RING;
-            c->hand[k] = t;
+            hand_add(c, t);
         }
         return 0;
     }
@@ -365,13 +387,10 @@ int sb_cam_person(const sb_cam_t *c, uint64_t now_ms)
         return 0;
     }
     /* The newest hand stamp, then back through the others for as long as no
-     * two neighbours (by stamp) are further apart than SB_CAM_GONE_MS. */
-    uint64_t newest = 0;
-    for (unsigned i = 0; i < c->hands; i++) {
-        if (c->hand[i] > newest) {
-            newest = c->hand[i];
-        }
-    }
+     * two neighbours (by stamp) are further apart than SB_CAM_GONE_MS. A
+     * stamp that was not kept lay within SB_CAM_HAND_STEP of one that was:
+     * that much is allowed on top, so that a gap is never found too soon. */
+    uint64_t newest = c->hand_newest;
     if (now_ms - newest > SB_CAM_FRESH_MS) {
         return 0;
     }
@@ -379,7 +398,7 @@ int sb_cam_person(const sb_cam_t *c, uint64_t now_ms)
     for (int again = 1; again;) {
         again = 0;
         for (unsigned i = 0; i < c->hands; i++) {
-            if (c->hand[i] < first && first - c->hand[i] <= SB_CAM_GONE_MS) {
+            if (c->hand[i] < first && first - c->hand[i] <= SB_CAM_GONE_MS + SB_CAM_HAND_STEP) {
                 first = c->hand[i];
                 again = 1;
             }

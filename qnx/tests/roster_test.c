@@ -596,6 +596,45 @@ static void on_disk(void)
     }
 }
 
+static void camera_ring(void)
+{
+    /* A hand in view for 944 ms, one report every 16 ms (the ring held 16
+     * stamps, 240 ms, and never saw it), and at every rate down to one per ms. */
+    for (int every = 1; every <= 16; every += 5) {
+        sb_cam_t c = { 0 };
+        int seen = 0;
+        for (uint64_t t = 20000; t <= 20944; t += (uint64_t)every) {
+            char line[32];
+            snprintf(line, sizeof(line), "hand %llu", (unsigned long long)t);
+            CHECK(sb_cam_report(&c, line, t + 5) == 0);
+            seen |= sb_cam_person(&c, t + 5);
+            if (t >= 20000 + SB_CAM_HAND_MS + SB_CAM_HAND_STEP) {
+                CHECK(sb_cam_person(&c, t + 5));
+            }
+        }
+        CHECK(seen);
+    }
+    /* Run, then 500 ms without a hand, then one picture: still one hand run. */
+    sb_cam_t d = { 0 };
+    for (uint64_t t = 30000; t <= 30250; t += 2) {
+        char line[32];
+        snprintf(line, sizeof(line), "hand %llu", (unsigned long long)t);
+        sb_cam_report(&d, line, t + 1);
+    }
+    CHECK(sb_cam_report(&d, "hand 30750", 30751) == 0 && sb_cam_person(&d, 30751));
+    CHECK(!sb_cam_person(&d, 30751 + SB_CAM_FRESH_MS));
+    /* The ring is not larger than it needs to be: 33 stamps. */
+    CHECK(SB_CAM_RING == 33);
+    /* Reports in any order, close together: the newest and the first count. */
+    sb_cam_t e = { 0 };
+    for (int i = 0; i < 400; i++) {
+        char line[32];
+        snprintf(line, sizeof(line), "hand %d", 40000 + ((i * 37) % 400));
+        sb_cam_report(&e, line, 40400);
+    }
+    CHECK(sb_cam_person(&e, 40400));
+}
+
 int main(void)
 {
     not_knowing_is_occupied();
@@ -609,6 +648,7 @@ int main(void)
     visits();
     old_files();
     on_disk();
+    camera_ring();
     two_copies();
     printf(fails ? "roster_test: %d FAILED\n" : "roster_test: all passed\n", fails);
     return fails != 0;

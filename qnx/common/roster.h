@@ -82,7 +82,9 @@ enum { SB_CAM_SILENT = 0, SB_CAM_CLEAR, SB_CAM_HAND, SB_CAM_BLIND };
 #define SB_CAM_HAND_MS   300   /* a hand seen over this long is a person */
 #define SB_CAM_VETO_MS   400   /* no "clear" is believed this soon after a veto */
 #define SB_CAM_GONE_MS   500   /* ... unless it was out of view for this long between */
-#define SB_CAM_RING      16    /* hand reports kept, judged by their own stamps */
+#define SB_CAM_HAND_STEP 25    /* a hand stamp this close to a kept one is not kept */
+/* Enough kept stamps to cover SB_CAM_HAND_MS + SB_CAM_GONE_MS, at any rate. */
+#define SB_CAM_RING      ((SB_CAM_HAND_MS + SB_CAM_GONE_MS) / SB_CAM_HAND_STEP + 1)
 
 /* Every report carries the target's own clock as the detector last received
  * it BEFORE taking the picture. So the age of a picture is measured with one
@@ -92,8 +94,9 @@ typedef struct {
     uint64_t veto_ms;          /* stamp of the newest "hand" or "blind" */
     uint64_t veto_at_ms;       /* when the newest ARRIVED, of any stamp */
     int      veto;             /* the word of the newest stamp (a hand wins a tie) */
-    uint64_t hand[SB_CAM_RING];  /* stamps of the last hands, in the order they came */
-    unsigned hands, hand_next;
+    uint64_t hand_newest;      /* the newest stamp of any hand */
+    uint64_t hand[SB_CAM_RING];  /* hand stamps kept, at least SB_CAM_HAND_STEP apart */
+    unsigned hands;
     uint32_t rejected;
 } sb_cam_t;
 
