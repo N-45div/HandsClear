@@ -14,6 +14,7 @@
  *     J,<seq>,<s1>,<s2>,<s3>,<s4>   servo targets, tenths of a degree (0..1800)
  *     H                              hold: freeze the servos where they are
  *     R                              resume after an E-stop (switch released)
+ *     P*HH                           confirm empty arm parked at HOME after power loss
  *     L                              local jog mode (joysticks drive servos)
  *     ?                              print the I line
  *
@@ -56,6 +57,12 @@
 #define SBP_F_CLAMPED   0x10u      /* last J target hit a servo limit */
 #define SBP_F_HOLD      0x20u      /* host sent H */
 #define SBP_F_WAITING   0x40u      /* no H since boot: J is ignored */
+
+#define SBP_F_UNKNOWN   0x80u      /* no saved pose, PWM off until parked */
+
+/* Servo travel on this board, tenths of a degree. */
+static const int16_t LIM_LO[SBP_NSERVO] = { 200, 100, 600, 300 };
+static const int16_t LIM_HI[SBP_NSERVO] = { 1600, 1300, 1780, 1500 };
 
 /* XOR of n bytes. */
 static inline uint8_t sbp_xor(const char *s, size_t n)

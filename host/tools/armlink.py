@@ -5,6 +5,7 @@ Used to bring up the board before the QNX driver takes over the port.
 Protocol: firmware/surgbot_arm/sbproto.h and docs/protocol.md.
 
     python armlink.py ports                 list serial ports
+    python armlink.py park COM5             confirm empty arm aligned at rest, enable PWM
     python armlink.py monitor COM5          live status (angles, sticks, flags)
     python armlink.py jog COM5              local jog: sticks move the servos,
                                             watch the angles to find the limits
@@ -27,7 +28,7 @@ from functools import reduce
 BAUD = 115200
 NAMES = ["base", "shoulder", "elbow", "gripper"]
 FLAGS = [(0x01, "ESTOP"), (0x02, "LATCHED"), (0x04, "LINK-LOST"), (0x08, "LOCAL"),
-         (0x10, "CLAMPED"), (0x20, "HOLD"), (0x40, "WAITING")]
+         (0x10, "CLAMPED"), (0x20, "HOLD"), (0x40, "WAITING"), (0x80, "NO-POSE")]
 S_FIELDS = 14
 
 
@@ -85,7 +86,7 @@ class Board:
         # Keep DTR and RTS low from before the port opens until after it
         # closes: on the ESP32-S3 native USB port (and boards with an
         # auto-reset circuit) toggling them reboots the board, and a reboot
-        # snaps every servo back to its home angle.
+        # interrupts PWM.
         self.ser = serial.Serial()
         self.ser.port = port
         self.ser.baudrate = BAUD
@@ -140,6 +141,23 @@ def cmd_ports(_):
         print("%-8s %s" % (p.device, p.description))
 
 
+def cmd_park(a):
+    b = Board(a.port)
+    st = b.wait_status()
+    if not st["flags"] & 0x80:
+        sys.exit("Board already has a pose. Leave it held.")
+    if st["flags"] & 3:
+        sys.exit("Close the stop switch and run resume first.")
+    show(st)
+    if input("\nServo power off, arm empty and aligned at these angles? Type PARK: ") != "PARK":
+        sys.exit("PWM still off.")
+    b.send(finish("P"))
+    time.sleep(0.2)
+    if b.wait_status()["flags"] & 0x80:
+        sys.exit("Pose still unknown. Leave servo power off.")
+    print("Park confirmed. PWM on.")
+
+
 def cmd_monitor(a):
     b = Board(a.port)
     b.wait_status()
@@ -156,6 +174,8 @@ def cmd_monitor(a):
 def cmd_jog(a):
     b = Board(a.port)
     st = b.wait_status()
+    if st["flags"] & 0x80:
+        sys.exit("No saved pose: run park first (docs/first-run.md)")
     if st["flags"] & 0x02:
         sys.exit("E-stop is latched: close the switch, run 'resume', then jog")
     b.send("L")
@@ -178,6 +198,8 @@ def cmd_wave(a):
     i = a.servo - 1
     b = Board(a.port)
     st = b.wait_status()
+    if st["flags"] & 0x80:
+        sys.exit("No saved pose: run park first (docs/first-run.md)")
     if st["flags"] & 0x02:
         sys.exit("E-stop is latched: close the switch, run 'resume', then wave")
     start = list(st["servo"])
@@ -342,13 +364,15 @@ def cmd_calib(a):
 def calibrate(a, b):
     import json
     st = b.wait_status()
+    if st["flags"] & 0x80:
+        sys.exit("No saved pose. See docs/first-run.md before park.")
     if st["flags"] & 0x03:
         b.send("R")
         time.sleep(0.3)
         st = b.wait_status()
         if st["flags"] & 0x03:
-            sys.exit("E-stop is open: wire the E-stop (or a jumper GPIO40 -> GND) and retry")
-    pins = [21, 47, 41, 42]
+            sys.exit("E-stop is open: check the switch and retry")
+    pins = [42, 41, 47, 21]
     d = Driver(b)
     d.settle(0.3)
     print("\nSurgBot arm calibration.  Keep a hand near the adapter plug:")
@@ -459,7 +483,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("ports")
     sub.add_parser("selftest")
-    for name in ("monitor", "jog", "resume"):
+    for name in ("monitor", "jog", "resume", "park"):
         sub.add_parser(name).add_argument("port")
     w = sub.add_parser("wave")
     w.add_argument("port")
@@ -472,7 +496,7 @@ def main():
     a = ap.parse_args()
     if a.cmd == "wave":
         a.amp = max(1, min(a.amp, 30))
-    rc = {"ports": cmd_ports, "monitor": cmd_monitor, "jog": cmd_jog, "wave": cmd_wave,
+    rc = {"ports": cmd_ports, "park": cmd_park, "monitor": cmd_monitor, "jog": cmd_jog, "wave": cmd_wave,
           "resume": cmd_resume, "calib": cmd_calib, "selftest": cmd_selftest}[a.cmd](a)
     sys.exit(rc or 0)
 

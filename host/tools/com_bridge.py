@@ -21,7 +21,7 @@ CHUNK = 256
 
 def open_board(ser, port):
     # Keep DTR and RTS low from before open through close, even on retries.
-    # Toggling them reboots the ESP32-S3 and snaps the arm to its home pose.
+    # Toggling them reboots the ESP32-S3 and interrupts PWM.
     ser.port = port
     ser.baudrate = BAUD
     ser.timeout = IO_TIMEOUT

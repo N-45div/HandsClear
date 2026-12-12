@@ -26,6 +26,8 @@ typedef struct {
     float z_min;    /* tip may not go below this (table / tissue floor) */
 } sb_geom_t;
 
+int  sb_numbers(const char *s, float *v, int n);
+int  sb_geom_load(sb_geom_t *g);   /* defaults or exported arm.conf values */
 void sb_geom_default(sb_geom_t *g);
 void sb_fk(const sb_geom_t *g, const float q[SB_NJ], float tip[3]);
 /* Elbow-up solution. Returns 0 if reachable, 1 if the target or a joint had

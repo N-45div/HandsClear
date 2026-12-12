@@ -207,6 +207,7 @@ static struct {
     /* calibration: servo angle (deg) = 90 + sign * (joint deg - q90) */
     float    q90[SB_NJ];
     float    sign[SB_NJ];
+    int      outside;                 /* cannot echo this board pose safely */
     float    grip_open, grip_closed;   /* gripper servo angles, deg */
     unsigned joy_invert;               /* bit per axis: A x, A y, B x, B y */
 
@@ -256,6 +257,15 @@ static float servo_to_grip(int16_t s10)
         return 0.0f;
     }
     return clampf(((float)s10 / 10.0f - ser.grip_open) / span, 0.0f, 1.0f);
+}
+
+/* Clamping a reported pose and then echoing it would move the arm on B. */
+static int outside_limits(const sbp_status_t *st)
+{
+    for (int i = 0; i < SB_NJ; i++) {
+        if (q_to_servo(i, servo_to_q(i, st->servo[i])) != st->servo[i]) return 1;
+    }
+    return grip_to_servo(servo_to_grip(st->servo[3])) != st->servo[3];
 }
 
 static void ser_send(const char *body)
@@ -446,11 +456,14 @@ static void ser_update(uint64_t now, int exchange)
     uint64_t age = !ser.board.seen ? UINT64_MAX : now > ser.rx_ns ? now - ser.rx_ns : 0;
     g.link_age_us = age > 4000000000000ull ? UINT32_MAX : (uint32_t)(age / 1000);
     uint32_t bh = ser.board.hold | ser.pending;
+    ser.outside = ser.board.seen && outside_limits(&st);
+    if (ser.outside) bh |= SB_HOLD_LINK;
     if (age > SBP_LINK_MS * 1000000ull) {
         bh |= SB_HOLD_LINK;
     }
     if (ser.pending || (bh & ~g.board_hold)) {
         hold_arm(SB_HOLD_REARM);
+        sb_rearm_reset(&ser.rearm);
         ser.qn = 0;             /* frames from before the fault never count */
     }
     if (ser.flush) {
@@ -482,12 +495,12 @@ static void ser_update(uint64_t now, int exchange)
     for (unsigned k = 0; exchange && k < ser.qn; k++) {
         const sbp_status_t *f = &ser.q[k];
         int down = (f->btn & SBP_BTN_B) != 0;
-        uint32_t other = (g.hold | bh) & ~(SB_HOLD_REARM | SB_HOLD_ESTOP);
-        if (down && !ser.b_down && (g.hold & SB_HOLD_REARM) && other) {
+        int action = sb_rearm_frame(&ser.rearm, f, g.hold | bh, g.lease.ctl != NULL);
+        if (down && !ser.b_down && (g.hold & SB_HOLD_REARM) && action == SB_WAIT) {
             start_refused(g.hold | bh);
         }
         ser.b_down = down;
-        switch (sb_rearm_frame(&ser.rearm, f, g.hold | bh, g.lease.ctl != NULL)) {
+        switch (action) {
         case SB_RESET_ESTOP:
             if (f->flags & SBP_F_LATCHED) {
                 ser_send("R");
@@ -561,26 +574,6 @@ static void ser_transmit(uint64_t now)
         hold_arm(SB_HOLD_REARM);
         sb_log_rt(SLOG2_WARNING, "move not sent: LINK + REARM");
     }
-}
-
-static void ser_init(void)
-{
-    /* Build pose: every servo at 90 deg = base straight ahead, First_Arm up,
-     * Second_Arm level. Signs and trims are set on the command line once the
-     * real arm has been checked (-i, -o, -g). */
-    ser.q90[0] = 0.0f;
-    ser.q90[1] = 90.0f;
-    ser.q90[2] = -90.0f;
-    for (int i = 0; i < SB_NJ; i++) {
-        ser.sign[i] = 1.0f;
-    }
-    ser.grip_open = 70.0f;
-    ser.grip_closed = 110.0f;
-    for (int i = 0; i < SB_NJ; i++) {
-        g.meas.q[i] = DEG2RAD(ser.q90[i]);
-    }
-    g.cmd = g.meas;
-    g.board_hold = SB_HOLD_LINK;   /* until the first status frame */
 }
 
 /* ---------------- backend dispatch ---------------- */
@@ -787,6 +780,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
         if (before != want) {
             /* Never past the edge of a move: REARM is set whenever this was. */
             advance(now, NULL);
+            ser.flush = 1;       /* discard presses queued before sign-out */
             g.hold = (g.hold & ~SB_HOLD_CELL) | want;
             sb_log_rt(SLOG2_INFO, "cell holds 0x%x -> 0x%x", before, want);
         }
@@ -819,6 +813,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
             hold_arm(mask);
         } else {
             advance(now, NULL);
+            if (mask & g.hold) ser.flush = 1;
             g.hold &= ~mask;
             sb_lease_release(&g.lease, ocb, ctp->info.pid, mask & SB_HOLD_SAFETY);
         }
@@ -898,7 +893,13 @@ static void status_format(void)
         pthread_mutex_lock(&ser.mu);
         uint32_t frames = ser.rx_frames, bad = ser.rx_bad;
         int neutral = ser.rearm.neutral;
+        int unknown = ser.st.flags & SBP_F_UNKNOWN;
         pthread_mutex_unlock(&ser.mu);
+        if (unknown) {
+            PUT("board pose   unknown, PWM off. See first-run.md before park.\n");
+        } else if (ser.outside) {
+            PUT("board pose   outside joint or grip limits. Check calibration.\n");
+        }
         if (g.link_age_us == UINT32_MAX) {
             PUT("board link   no status frame yet\n");
         } else {
@@ -1015,8 +1016,8 @@ int main(int argc, char **argv)
     const char *run_as = NULL;
     int baud = SBP_BAUD;
     unsigned inv = 0;
-    float q90[3] = { 0.0f, 90.0f, -90.0f }, go = 70.0f, gc = 110.0f;
-    int have_q90 = 0, have_grip = 0;
+    float q90[3] = { 0.0f, 90.0f, -90.0f };
+    float grip[2] = { 70.0f, 110.0f };
     int opt;
 
     memset(&g, 0, sizeof(g));
@@ -1029,20 +1030,24 @@ int main(int argc, char **argv)
         case 'U': run_as = optarg; break;
         case 's': dev = optarg; break;
         case 'b': baud = atoi(optarg); break;
-        case 'i': inv = (unsigned)strtoul(optarg, NULL, 0); break;
-        case 'o':
-            if (sscanf(optarg, "%f,%f,%f", &q90[0], &q90[1], &q90[2]) != 3) {
-                usage(argv[0]);
+        case 'i':
+            if (strlen(optarg) != 1 || *optarg < '0' || *optarg > '7') {
+                fprintf(stderr, "devarm: joint reversal mask must be 0 to 7\n");
                 return 1;
             }
-            have_q90 = 1;
+            inv = *optarg - '0';
+            break;
+        case 'o':
+            if (sb_numbers(optarg, q90, 3)) {
+                fprintf(stderr, "devarm: need three joint offsets at servo 90 in degrees\n");
+                return 1;
+            }
             break;
         case 'g':
-            if (sscanf(optarg, "%f,%f", &go, &gc) != 2) {
-                usage(argv[0]);
+            if (sb_numbers(optarg, grip, 2)) {
+                fprintf(stderr, "devarm: need open,closed servo angles in degrees\n");
                 return 1;
             }
-            have_grip = 1;
             break;
         case 'J': ser.joy_invert = (unsigned)strtoul(optarg, NULL, 0); break;
         case 'T': g.tremor_mm = strtof(optarg, NULL); break;
@@ -1052,30 +1057,40 @@ int main(int argc, char **argv)
         }
     }
 
-    if (dev && no_boot_hold) {
+    if (optind != argc || (dev && no_boot_hold)) {
         usage(argv[0]);
         return 1;
     }
     g.standalone = no_boot_hold;
     g.hold = SB_HOLD_REARM | (no_boot_hold ? 0 : SB_HOLD_SAFETY | SB_HOLD_CELL);
-    sb_geom_default(&g.geom);
+    if (sb_geom_load(&g.geom)) return 1;
     g.t0_ns = g.t_last_ns = sb_now_ns();
     if (dev) {
         g.backend = SB_BACKEND_SERIAL;
         g.dev = dev;
-        ser_init();
-        if (have_q90) {
-            memcpy(ser.q90, q90, sizeof(q90));
-        }
+        g.board_hold = SB_HOLD_LINK;   /* until the first status frame */
         for (int i = 0; i < SB_NJ; i++) {
-            if (inv & (1u << i)) {
-                ser.sign[i] = -1.0f;
+            ser.q90[i] = q90[i];
+            ser.sign[i] = (inv & (1u << i)) ? -1.0f : 1.0f;
+            g.meas.q[i] = clampf(DEG2RAD(q90[i]), g.geom.qmin[i], g.geom.qmax[i]);
+            if (getenv("SB_LIMITS")) {
+                float a = 90 + ser.sign[i] * (RAD2DEG(g.geom.qmin[i]) - q90[i]);
+                float b = 90 + ser.sign[i] * (RAD2DEG(g.geom.qmax[i]) - q90[i]);
+                if (fminf(a, b) < LIM_LO[i]/10.f - 0.001f || fmaxf(a, b) > LIM_HI[i]/10.f + 0.001f) {
+                    fprintf(stderr, "arm.conf: %s joint limits exceed servo travel. Check sign and offset.\n",
+                            i == 0 ? "base" : i == 1 ? "shoulder" : "elbow");
+                    return 1;
+                }
             }
         }
-        if (have_grip) {
-            ser.grip_open = go;
-            ser.grip_closed = gc;
+        if (fabsf(grip[0] - grip[1]) < 1 || fminf(grip[0], grip[1]) < LIM_LO[3]/10.f ||
+            fmaxf(grip[0], grip[1]) > LIM_HI[3]/10.f) {
+            fprintf(stderr, "devarm: gripper angles must be within servo travel and differ by at least a degree\n");
+            return 1;
         }
+        ser.grip_open = grip[0];
+        ser.grip_closed = grip[1];
+        g.cmd = g.meas;
         if (ser_open(dev, baud) != 0) {
             return 1;
         }

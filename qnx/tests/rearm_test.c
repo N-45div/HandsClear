@@ -124,6 +124,12 @@ int main(void)
     s.seq++;
     s.flags = SBP_F_LOCAL;
     check(sb_board_frame(&b, &s) && b.hold == SB_HOLD_LINK, "local jog needs acknowledgement");
+    s.seq++;
+    s.flags = SBP_F_UNKNOWN;
+    check(sb_board_frame(&b, &s) && b.hold == SB_HOLD_LINK, "unknown pose blocks start");
+    s.seq++;
+    s.flags = SBP_F_CLAMPED;
+    check(sb_board_frame(&b, &s) && b.hold == SB_HOLD_LINK, "servo clamp stops motion");
     printf("%s\n", fails ? "REARM TEST FAILED" : "rearm test passed");
     return fails ? 1 : 0;
 }

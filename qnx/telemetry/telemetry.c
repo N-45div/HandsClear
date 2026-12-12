@@ -368,7 +368,7 @@ int main(int argc, char **argv)
     sb_log(SLOG2_INFO, "-> %s:%d at %d Hz, commands on :%d", host, port, rate, lport);
 
     sb_geom_t geom;
-    sb_geom_default(&geom);
+    if (sb_geom_load(&geom)) return 1;
     static sb_shm_t snap;
     uint64_t last_win = 0;
     int first = 1;
@@ -445,7 +445,7 @@ int main(int argc, char **argv)
         put_vec("q", snap.q_cmd.q, SB_NJ);
         put(",");
         put_vec("qm", snap.q_meas.q, SB_NJ);
-        put(",\"grip\":%.2f,", snap.q_meas.grip);
+        put(",\"grip\":%.5f,", snap.q_meas.grip);
         put_vec("tip", snap.tip_cmd, 3);
         put(",");
         put_vec("tipm", snap.tip_meas, 3);
