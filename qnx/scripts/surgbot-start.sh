@@ -3,7 +3,7 @@
 #   HOST_IP   address of the machine running the dashboard (default 172.31.1.1)
 #   CELL_ARGS  options of the cell keeper. "-N" (sim default) = no camera fitted;
 #              CELL_ARGS=" " = the arm also needs the camera to say "clear"
-#   ARMCTL_ARGS / DEVARM_ARGS  extra arguments for those programs
+#   ARMCTL_ARGS / DEVARM_ARGS / TELEMETRY_ARGS  extra arguments for those programs
 #   SAFETY_ARGS  safetymon options. Default "-w 10000 -m 12": 10 ms hang
 #              watchdog (the VM host can stall a few ms) and at most 12 missed
 #              deadlines in any 128 ms. On real hardware use "-w 3000 -m 12".
@@ -59,7 +59,7 @@ fi
 nohup $B/cell $CELL_ARGS > $L/cell.log 2>&1 &
 # A user and group of its own: it can write camera reports and nothing else.
 nohup $B/vision -U 205:205 > $L/vision.log 2>&1 &
-nohup $B/telemetry -H $HOST_IP > $L/telemetry.log 2>&1 &
+nohup $B/telemetry -H $HOST_IP $TELEMETRY_ARGS > $L/telemetry.log 2>&1 &
 nohup $B/aiload > $L/aiload.log 2>&1 &
 nohup $B/safetymon $SAFETY_ARGS -- $B/armctl $ARMCTL_ARGS > $L/safetymon.log 2>&1 &
 
