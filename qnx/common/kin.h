@@ -34,6 +34,16 @@ void sb_fk(const sb_geom_t *g, const float q[SB_NJ], float tip[3]);
  * to be clamped (the arm then goes as close as it can). */
 int  sb_ik(const sb_geom_t *g, const float tip[3], float q[SB_NJ]);
 
+/* Every point of the straight way from a to b (in `samples` steps) is one the arm can be at.
+ * Returns 0, or -1 and the first point that is not in bad. */
+int  sb_seg_ok(const sb_geom_t *g, const float a[3], const float b[3], int samples, float bad[3]);
+
+/* The way armctl takes after a start, from where the arm is: straight up to z (the height of
+ * `tip` or `high`, whichever is more), across at that height to (x, y), then down to `high`.
+ * Returns 0, or -1 and the first point that cannot be reached in bad. */
+int  sb_way_ok(const sb_geom_t *g, const float tip[3], float x, float y, float high,
+               int samples, float bad[3]);
+
 /* Second-order Butterworth low-pass, one biquad per axis (double precision:
  * at fc/fs ~ 0.003 single precision coefficients are too coarse). */
 typedef struct {
