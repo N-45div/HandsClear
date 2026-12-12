@@ -19,8 +19,11 @@ int sb_board_frame(sb_board_t *b, const sbp_status_t *st);
 
 typedef struct {
     uint32_t seq;
-    int seen, neutral, released, estop;
+    int seen, neutral, released, tilted, estop;
 } sb_rearm_t;
+
+#define SB_REARM_NEUTRAL 30   /* consecutive frames with both sticks centred */
+#define SB_REARM_TILT    50   /* frames B may be tilted before its button closes */
 
 enum { SB_WAIT, SB_RESET_ESTOP, SB_REARM };
 

@@ -43,7 +43,7 @@ int main(void)
     check(frame(need, 1) == SB_REARM, "fresh press after 30 frames tolerates tilt of B");
     for (int i = 0; i < 4; i++) {
         neutral(30);
-        s.joy[i] = i & 1 ? -80 : 80;
+        s.joy[i] = i < 2 ? (i & 1 ? -80 : 80) : 301;
         frame(need, 0);
         neutral(29);
         check(frame(need, 1) == SB_WAIT, "deflection of one axis restarts neutral");
@@ -51,6 +51,22 @@ int main(void)
         s.joy[i] = i < 2 ? -80 : 301;
         check(frame(need, 1) == SB_WAIT, "axis outside press tolerance");
     }
+    /* A real stick tilts before its button closes. */
+    neutral(30);
+    s.joy[3] = 200;
+    for (int i = 0; i < SB_REARM_TILT; i++) {
+        if (frame(need, 0) != SB_WAIT) fails++;
+    }
+    check(frame(need, 1) == SB_REARM, "short tilt of B before the click still re-arms");
+    neutral(30);
+    s.joy[3] = 200;
+    for (int i = 0; i <= SB_REARM_TILT; i++) frame(need, 0);
+    check(frame(need, 1) == SB_WAIT, "B leaned on for longer restarts neutral");
+    neutral(29);
+    s.joy[2] = 100;
+    frame(need, 0);
+    s.joy[2] = 0;
+    check(frame(need, 1) == SB_WAIT, "tilt is not allowed before both sticks were centred");
     neutral(30);
     s.seq++;
     check(frame(need, 1) == SB_WAIT, "missing frame invalidates press");

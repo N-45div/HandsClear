@@ -203,8 +203,12 @@ static struct {
 
     uint64_t tx_ns;
     uint16_t jseq;
+    /* Every status frame since the last exchange. The line delivers them in
+     * clumps, and the re-arm gesture must see each one in order. */
+    sbp_status_t q[16];
+    unsigned qn;
     sb_rearm_t rearm;
-    int      pressing;       /* ignore tilt from the re-arm press until B is up */
+    int      pressing;       /* ignore the sticks until B is up and centred again */
     float    hand[3];                  /* integrated stick motion, mm */
     float    grip;
 } ser = { .rfd = -1, .wfd = -1, .mu = PTHREAD_MUTEX_INITIALIZER };
@@ -327,6 +331,9 @@ static void *ser_rx_thread(void *arg)
                     }
                     ser.st = st;
                     ser.rx_ns = now;
+                    if (ser.qn < sizeof ser.q / sizeof ser.q[0]) {
+                        ser.q[ser.qn++] = st;
+                    }   /* else: the gap in the sequence restarts the gesture */
                     ser.rx_frames++;
                 }
                 if (ser.board.hold & ~before) {
@@ -410,6 +417,7 @@ static void ser_update(uint64_t now, int exchange)
     }
     if (ser.pending || (bh & ~g.board_hold)) {
         hold_arm(SB_HOLD_REARM);
+        ser.qn = 0;             /* frames from before the fault never count */
     }
     ser.pending = 0;
     if (bh != g.board_hold) {
@@ -433,10 +441,11 @@ static void ser_update(uint64_t now, int exchange)
         g.cmd = g.meas;
         ser.grip = g.meas.grip;
     }
-    if (exchange) {
-        switch (sb_rearm_frame(&ser.rearm, &st, held, g.lease.ctl != NULL)) {
+    for (unsigned k = 0; exchange && k < ser.qn; k++) {
+        const sbp_status_t *f = &ser.q[k];
+        switch (sb_rearm_frame(&ser.rearm, f, g.hold | bh, g.lease.ctl != NULL)) {
         case SB_RESET_ESTOP:
-            if (st.flags & SBP_F_LATCHED) {
+            if (f->flags & SBP_F_LATCHED) {
                 ser_send("R");
             }
             g.hold &= ~SB_HOLD_ESTOP;
@@ -449,7 +458,10 @@ static void ser_update(uint64_t now, int exchange)
             break;
         }
     }
-    if (!(st.btn & SBP_BTN_B)) {
+    if (exchange) {
+        ser.qn = 0;
+    }
+    if (!(st.btn & SBP_BTN_B) && abs(st.joy[2]) < 80 && abs(st.joy[3]) < 80) {
         ser.pressing = 0;
     }
 
@@ -765,12 +777,17 @@ static void status_format(void)
     if (g.backend == SB_BACKEND_SERIAL) {
         pthread_mutex_lock(&ser.mu);
         uint32_t frames = ser.rx_frames, bad = ser.rx_bad;
+        int neutral = ser.rearm.neutral;
         pthread_mutex_unlock(&ser.mu);
         if (g.link_age_us == UINT32_MAX) {
             PUT("board link   no status frame yet\n");
         } else {
             PUT("board link   last status %u ms ago, %u frames, %u rejected\n",
                 g.link_age_us / 1000u, frames, bad);
+        }
+        if ((g.hold | g.board_hold) & SB_HOLD_REARM) {
+            PUT("to re-arm    centre both sticks (seen %d of %d), then press the right stick\n",
+                neutral, SB_REARM_NEUTRAL);
         }
     }
 #undef PUT

@@ -60,7 +60,7 @@ int sb_board_frame(sb_board_t *b, const sbp_status_t *st)
 
 void sb_rearm_reset(sb_rearm_t *r)
 {
-    r->neutral = r->released = 0;
+    r->neutral = r->released = r->tilted = 0;
 }
 
 int sb_rearm_frame(sb_rearm_t *r, const sbp_status_t *st, uint32_t hold, int controller)
@@ -96,14 +96,21 @@ int sb_rearm_frame(sb_rearm_t *r, const sbp_status_t *st, uint32_t hold, int con
 
     int a = abs(st->joy[0]) < 80 && abs(st->joy[1]) < 80;
     int b = abs(st->joy[2]) < 80 && abs(st->joy[3]) < 80;
-    if (press && r->neutral >= 30 && a && abs(st->joy[2]) <= 300 && abs(st->joy[3]) <= 300) {
+    int tilt = a && abs(st->joy[2]) <= 300 && abs(st->joy[3]) <= 300;
+    int ready = r->neutral >= SB_REARM_NEUTRAL;
+    if (press && ready && tilt) {
         sb_rearm_reset(r);
         return SB_REARM;
     }
-    if (!a || !b) {
+    if (a && b) {
+        r->tilted = 0;
+        if (!ready) {
+            r->neutral++;
+        }
+    } else if (!(ready && tilt && ++r->tilted <= SB_REARM_TILT)) {
+        /* Pressing stick B tilts it before the button closes, so once both
+         * sticks have been centred a small, short tilt of B is allowed. */
         sb_rearm_reset(r);
-    } else if (r->neutral < 30) {
-        r->neutral++;
     }
     return SB_WAIT;
 }
