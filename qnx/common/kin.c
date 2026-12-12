@@ -1,5 +1,7 @@
 /* kin.c - arm kinematics, tremor filter and no-go zone. */
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "kin.h"
@@ -19,6 +21,48 @@ void sb_geom_default(sb_geom_t *g)
     g->qmin[1] = DEG(30);   g->qmax[1] = DEG(150);
     g->qmin[2] = DEG(-150); g->qmax[2] = DEG(-30);
     g->z_min = 5.0f;
+}
+
+int sb_numbers(const char *s, float *v, int n)
+{
+    if (!s) return -1;
+    for (int i = 0; i < n; i++) {
+        char *end;
+        v[i] = strtof(s, &end);
+        if (end == s || !isfinite(v[i]) || *end != (i + 1 == n ? '\0' : ',')) return -1;
+        s = end + 1;
+    }
+    return 0;
+}
+
+int sb_geom_load(sb_geom_t *g)
+{
+    sb_geom_default(g);
+    const char *links = getenv("SB_LINKS"), *limits = getenv("SB_LIMITS");
+    if (!links && !limits) return 0;
+    float v[6];
+    if (sb_numbers(links, v, 3) || v[0] <= 0 || v[1] <= 0 || v[2] <= 0 ||
+        v[0] > 1000 || v[1] > 1000 || v[2] > 1000) {
+        fprintf(stderr, "arm.conf: SB_LINKS needs three positive lengths in mm (up to 1000)\n");
+        return -1;
+    }
+    g->base_h = v[0];
+    g->l1 = v[1];
+    g->l2 = v[2];
+    if (sb_numbers(limits, v, 6)) {
+        fprintf(stderr, "arm.conf: SB_LIMITS needs low,high for base, shoulder and elbow\n");
+        return -1;
+    }
+    for (int i = 0; i < SB_NJ; i++) {
+        float lo = v[2*i], hi = v[2*i+1];
+        if (lo >= hi || lo < -180 || hi > 180 || (i == 2 && hi > 0)) {
+            fprintf(stderr, "arm.conf: joint limits %.2f to %.2f degrees are not allowed (low below high, within 180, elbow at most 0)\n", lo, hi);
+            return -1;
+        }
+        g->qmin[i] = DEG(lo);
+        g->qmax[i] = DEG(hi);
+    }
+    return 0;
 }
 
 void sb_fk(const sb_geom_t *g, const float q[SB_NJ], float tip[3])

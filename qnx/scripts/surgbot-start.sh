@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs ON the QNX target: (re)start the whole SurgBot stack.
 #   HOST_IP   address of the machine running the dashboard (default 172.31.1.1)
-#   CELL_ARGS  options of the cell keeper. "-N" (default) = no camera fitted;
+#   CELL_ARGS  options of the cell keeper. "-N" (sim default) = no camera fitted;
 #              CELL_ARGS=" " = the arm also needs the camera to say "clear"
 #   ARMCTL_ARGS / DEVARM_ARGS  extra arguments for those programs
 #   SAFETY_ARGS  safetymon options. Default "-w 10000 -m 12": 10 ms hang
@@ -15,11 +15,32 @@ B=$D/bin
 L=$D/log
 HOST_IP=${HOST_IP:-172.31.1.1}
 VCPU_SPIN=${VCPU_SPIN:-1}
-CELL_ARGS=${CELL_ARGS:--N}
+# Only an explicitly selected serial arm uses the bench calibration.
+# Require camera reports on serial unless a test supplies its own cell options.
+case " $DEVARM_ARGS " in
+    *" -s "*)
+        CELL_ARGS=${CELL_ARGS:-" "}
+        if [ -f "$D/arm.conf" ]; then
+            . "$D/arm.conf" || exit 1
+            export SB_LINKS SB_LIMITS
+            for value in "$SB_LINKS" "$SB_LIMITS" "$INVERT" "$Q90" "$GRIP" "$POINTS" "$PICK" "$CARRY" "$SPEED"; do
+                case "$value" in
+                    ""|*[!0-9.,-]*) echo "arm.conf needs numbers separated by commas. Check '$value'." >&2; exit 1 ;;
+                esac
+            done
+            DEVARM_ARGS="$DEVARM_ARGS -i $INVERT -o $Q90 -g $GRIP"
+            ARMCTL_ARGS="${ARMCTL_ARGS:--C $POINTS,$PICK,$CARRY -V $SPEED}"
+        fi ;;
+    *) CELL_ARGS=${CELL_ARGS:--N} ;;
+esac
 SAFETY_ARGS=${SAFETY_ARGS:--w 10000 -m 12}
 mkdir -p $L
 
 "$D/surgbot-stop.sh" || exit 1
+
+case " $ARMCTL_ARGS " in
+    *" -C "*) "$B/armctl" -K $ARMCTL_ARGS || exit 1 ;;
+esac
 
 if [ "$VCPU_SPIN" = 1 ]; then
     nohup $B/vcpu_spin > $L/vcpu_spin.log 2>&1 &

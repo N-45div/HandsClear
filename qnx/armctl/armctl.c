@@ -13,7 +13,7 @@
  *   5. publish statistics to shared memory for the dashboard
  *
  * Usage: armctl [-p prio] [-f filter_hz] [-N] [-S] [-V mm/s] [-z x,y,z,r]
- *               [-C x1,y1,x2,y2,low,high]
+ *               [-C x1,y1,x2,y2,low,high] [-K check only]
  *   -C  work by itself: carry a block from point 1 to point 2 and back, for
  *       ever. Same limits, filter and holds; the sticks do not move the arm.
  *   -S  standalone test without safetymon (devarm -n)
@@ -141,6 +141,29 @@ static void cycle_step(cycle_t *c, const float tip[3], float actual_grip, float 
     }
 }
 
+/* Check both verticals and the whole crossing. Two reachable ends can
+ * still put the elbow past its limit in the middle. */
+static int cycle_check(const cycle_t *c, const sb_geom_t *g)
+{
+    float path[][3] = {
+        { c->x1, c->y1, c->low }, { c->x1, c->y1, c->high },
+        { c->x2, c->y2, c->high }, { c->x2, c->y2, c->low }
+    };
+    for (int i = 0; i < 3; i++) {
+        const float *a = path[i], *b = path[i+1];
+        float q[SB_NJ], p[3];
+        for (int k = 0; k <= 512; k++) {
+            for (int j = 0; j < 3; j++) p[j] = a[j] + (b[j] - a[j]) * (k / 512.0f);
+            if (sb_ik(g, p, q)) {
+                fprintf(stderr, "armctl: cycle point (%.2f, %.2f, %.2f) mm is out of reach "
+                        "or outside a joint limit. Check lengths, heights and limits.\n", p[0], p[1], p[2]);
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int open_arm(void)
 {
     for (int i = 0; i < 100; i++) {
@@ -176,14 +199,15 @@ int main(int argc, char **argv)
     float vmax = 120.0f;
     float nogo_c[3] = { 110.0f, 22.0f, 36.0f };
     float nogo_r = 8.0f;
-    int cycle_on = 0, have_nogo = 0;
+    int cycle_on = 0, have_nogo = 0, have_v = 0, check = 0;
     cycle_t cyc = { 0 };
 
     int opt;
-    while ((opt = getopt(argc, argv, "p:f:NSV:z:C:")) != -1) {
+    while ((opt = getopt(argc, argv, "p:f:NSV:z:C:K")) != -1) {
         switch (opt) {
         case 'p': prio = atoi(optarg); break;
         case 'f': filter_hz = atof(optarg); break;
+        case 'K': check = 1; break;
         case 'N': want_precise = 0; break;
         case 'S': standalone = 1; break;
         case 'V': {
@@ -193,6 +217,7 @@ int main(int argc, char **argv)
                 fprintf(stderr, "armctl: -V expects a positive speed in mm/s\n");
                 return 1;
             }
+            have_v = 1;
             break;
         }
         case 'z':
@@ -205,24 +230,34 @@ int main(int argc, char **argv)
             have_nogo = 1;
             break;
         case 'C': {
-            float *v[6] = { &cyc.x1, &cyc.y1, &cyc.x2, &cyc.y2, &cyc.low, &cyc.high };
-            int ok = sscanf(optarg, "%f,%f,%f,%f,%f,%f", v[0], v[1], v[2], v[3], v[4], v[5]) == 6;
-            for (int i = 0; ok && i < 6; i++) {
-                ok = isfinite(*v[i]);
-            }
-            if (!ok || cyc.low >= cyc.high) {
-                fprintf(stderr, "armctl: -C expects x1,y1,x2,y2,low,high\n");
+            float v[6];
+            if (sb_numbers(optarg, v, 6) || v[4] >= v[5] || (v[0] == v[2] && v[1] == v[3])) {
+                fprintf(stderr, "armctl: -C needs two different points x1,y1,x2,y2,low,high with low < high\n");
                 return 1;
             }
+            cyc.x1 = v[0]; cyc.y1 = v[1]; cyc.x2 = v[2]; cyc.y2 = v[3];
+            cyc.low = v[4]; cyc.high = v[5];
             cycle_on = 1;
             break;
         }
         default:
             fprintf(stderr, "usage: %s [-p prio] [-f filter_hz] [-N] [-S] [-V mm/s] [-z x,y,z,r]\n"
-                    "       [-C x1,y1,x2,y2,low,high]\n", argv[0]);
+                    "       [-C x1,y1,x2,y2,low,high] [-K check only]\n", argv[0]);
             return 1;
         }
     }
+
+    sb_geom_t geom;
+    if (optind != argc || sb_geom_load(&geom)) return 1;
+    if (cycle_on) {
+        if (!have_nogo) nogo_r = 0;
+        if (have_v && vmax > CYC_SPEED) {
+            fprintf(stderr, "armctl: the cycle speed (-V) is at most %.0f mm/s\n", CYC_SPEED);
+            return 1;
+        }
+        if (cycle_check(&cyc, &geom)) return 1;
+    }
+    if (check) return cycle_on ? 0 : 1;    /* script preflight, no device access */
 
     /* A competing controller must leave the shared stats and the monitor
      * alone. Claim the stream with a valid, stationary first command. */
@@ -261,25 +296,6 @@ int main(int argc, char **argv)
     }
     if (sb_set_prio(SCHED_FIFO, prio) != 0) {
         return 1;
-    }
-
-    sb_geom_t geom;
-    sb_geom_default(&geom);
-    if (cycle_on) {
-        if (!have_nogo) {
-            nogo_r = 0;          /* that zone belongs to the hand-guided demo */
-        }
-        /* An arm that cannot arrive would wait at that step for ever. */
-        for (cyc.step = 0; cyc.step < CYC_STEPS; cyc.step++) {
-            float goal[3], grip, q[SB_NJ];
-            cycle_goal(&cyc, goal, &grip);
-            if (sb_ik(&geom, goal, q) != 0) {
-                fprintf(stderr, "armctl: -C: %.0f,%.0f,%.0f is out of reach\n",
-                        goal[0], goal[1], goal[2]);
-                return 1;
-            }
-        }
-        cyc.step = 0;
     }
 
     /* Anchor to the pose returned by the first exchange. */

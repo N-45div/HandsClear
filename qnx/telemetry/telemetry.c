@@ -320,7 +320,7 @@ int main(int argc, char **argv)
     sb_log(SLOG2_INFO, "-> %s:%d at %d Hz, commands on :%d", host, port, rate, lport);
 
     sb_geom_t geom;
-    sb_geom_default(&geom);
+    if (sb_geom_load(&geom)) return 1;
     static sb_shm_t snap;
     uint64_t last_win = 0;
     int first = 1;

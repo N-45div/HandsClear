@@ -9,6 +9,7 @@
  */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "kin.h"
 
@@ -136,6 +137,26 @@ int main(void)
     check(path(&g, nogo, 3, 0, 0), "offset crossing stays outside");
     check(path(&g, nogo, 0, 0, 1), "deep target stops at boundary");
     check(path(&g, nogo, 0, 1, 0), "jump to far side cannot cut through sphere");
+
+    /* Numbers from arm.conf: good ones are taken, bad ones refused. */
+    float v[3];
+    check(sb_numbers("1.5,-2,30", v, 3) == 0 && v[0] == 1.5f && v[1] == -2 && v[2] == 30, "numbers: three read");
+    check(sb_numbers("1,2", v, 3) && sb_numbers("1,2,3,4", v, 3) && sb_numbers("1,,3", v, 3) &&
+          sb_numbers("1,2,x", v, 3) && sb_numbers("1,2,nan", v, 3) && sb_numbers("1,2,3 ", v, 3) &&
+          sb_numbers("", v, 3) && sb_numbers(NULL, v, 3), "numbers: short, long, empty, text, nan refused");
+    sb_geom_t h;
+    setenv("SB_LINKS", "55,110,120", 1);
+    setenv("SB_LIMITS", "-65,65,30,115,-150,-60", 1);
+    check(sb_geom_load(&h) == 0 && h.l1 == 110 && fabsf(h.qmax[1] - DEG(115)) < 1e-5f, "geometry from the environment");
+    setenv("SB_LIMITS", "-65,65,30,115,-150,10", 1);
+    check(sb_geom_load(&h) != 0, "elbow limit above zero refused");
+    setenv("SB_LIMITS", "65,-65,30,115,-150,-60", 1);
+    check(sb_geom_load(&h) != 0, "low above high refused");
+    setenv("SB_LIMITS", "-65,65,30,115,-150,-60", 1);
+    setenv("SB_LINKS", "55,0,120", 1);
+    check(sb_geom_load(&h) != 0, "link of length zero refused");
+    unsetenv("SB_LINKS");
+    check(sb_geom_load(&h) != 0, "limits without lengths refused");
 
     printf("%s\n", fails ? "KIN TEST FAILED" : "kin test passed");
     return fails ? 1 : 0;
