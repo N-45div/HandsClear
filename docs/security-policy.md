@@ -26,7 +26,7 @@ differences:
 |---|---|---|---|
 | devarm | `devarm_t` | 200 | the paths `/dev/surgarm` and `/dev/surgarm-cell`, with owner and mode set by the policy |
 | cell | `cell_t` | 204 | the paths `/dev/cell` and `/dev/cell-camera`, `/dev/surgarm-cell`, the disk for the record of who is inside |
-| vision (the camera AI) | `vision_t` | 203 | UDP sockets, writing reports to `/dev/cell-camera` |
+| vision (the camera AI) | `vision_t` | 205 | UDP sockets, writing reports to `/dev/cell-camera` |
 | safetymon | `safetymon_t` | 201 | the arm driver, its name `surgbot_safety`, priority up to 70, starting the controller |
 | armctl | `armctl_t` | 201 | the arm driver, the monitor's name, priority up to 70 |
 | telemetry | `telemetry_t` | 201 | the arm driver (to stop the arm), `/dev/cell` (to pass sign-ins on), UDP sockets |
@@ -54,8 +54,9 @@ from the type and not from the probe or from a file permission.
   is how the camera reports arrive.
 - The camera AI can write to `/dev/cell-camera` and cannot open `/dev/cell`, the
   list of people. The first part of that is its type, the second part is its
-  user (203): type `vision_t` running as root could open the list. The policy
-  gives it no way to become root.
+  user (205): type `vision_t` running as root could open the list. The policy
+  gives it no way to become root. That user shares no group with any other
+  program, so it cannot open the shared memory either.
 - Nobody but the cell keeper's user opens `/dev/surgarm-cell`, so neither the
   controller nor telemetry can say that the cell is clear.
 - The real stack runs under these rules: each program has the type and user of
@@ -73,7 +74,25 @@ from the type and not from the probe or from a file permission.
 - The safety monitor: heartbeat, deadline count, hold and restart of armctl.
 - The priorities the programs choose for themselves (see the next section).
 
+## What the camera AI can and cannot do
+
+Nothing written to `/dev/cell-camera` can lift a hold it did not set. A camera
+report can set or lift only the camera's own veto, and can add "unknown" to the
+list. So, compared with the same cell without a camera, the camera AI can only
+remove movement; a wrong "clear" returns the cell to what it is without a
+camera, never beyond. This is a statement about the camera path, not about the
+network the AI's computer is on.
+
 ## Not covered
+
+- **A disk that fails.** When a sign-in cannot be written down, the person is
+  on the list and the arm is held, but the answer is an error, and a restarted
+  keeper counts "unknown" as inside. If the disk has turned read-only, the old
+  record cannot be removed, so after a power loss the list is the last one that
+  was written. Only the answer "is inside" without an error is a promise.
+- **The network.** Anybody on the local network of the QNX machine can send
+  "clear" reports and stop commands. They cannot start the real arm: its start
+  button is wired to the arm board.
 
 - **The shared memory `/surgbot-v4`.** One object that the control user and the
   AI group can both write. An AI process can change what the controller and
