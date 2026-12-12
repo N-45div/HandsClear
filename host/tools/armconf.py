@@ -56,13 +56,18 @@ def segment(links, limits, a, b):
     return margin, None
 
 
-def rest_tip(links, q90, invert):
-    q = [q90[i] + (-1 if invert >> i & 1 else 1) * (HOME[i] - 90) for i in range(3)]
+def fk(links, q):
+    """Mirror of sb_fk: the tip (mm) for the joint angles q (degrees)."""
     base_h, l1, l2 = links
     a1, a2 = math.radians(q[1]), math.radians(q[1] + q[2])
     r = l1 * math.cos(a1) + l2 * math.cos(a2)
     return (r * math.cos(math.radians(q[0])), r * math.sin(math.radians(q[0])),
-            base_h + l1 * math.sin(a1) + l2 * math.sin(a2)), q
+            base_h + l1 * math.sin(a1) + l2 * math.sin(a2))
+
+
+def rest_tip(links, q90, invert):
+    q = [q90[i] + (-1 if invert >> i & 1 else 1) * (HOME[i] - 90) for i in range(3)]
+    return fk(links, q), q
 
 
 def cycle_margin(links, limits, q90, invert, places, low, high):

@@ -14,6 +14,8 @@
  *                       /tmp/fw_sim_joy to move the sticks. With the environment variable
  *                       FW_SIM_PREFIX the files are PREFIX_estop, PREFIX_joy and so on.
  *                       --unparked: start without a pose, like a board after power-up.
+ *                       If the file PREFIX_trace exists, every status line the board sends
+ *                       is appended to it, so a test can look at all of them.
  */
 #include <cstdint>
 #include <cstdio>
@@ -69,6 +71,8 @@ static void rgbLedWrite(int, uint8_t r, uint8_t g, uint8_t b)
     fake_led = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
 }
 
+static void trace_status(const uint8_t *b, size_t n);   /* --pty: see below */
+
 struct FakeSerial {
     std::deque<char> in;
     std::string out;
@@ -80,6 +84,7 @@ struct FakeSerial {
     {
         if (disconnected) return 0;
         if (fd >= 0) {
+            trace_status(b, n);
             return ::write(fd, b, n) < 0 ? 0 : n;   /* nobody listening: drop */
         }
         out.append((const char *)b, n);
@@ -184,6 +189,18 @@ static const char *ctl(const char *name)
     char *p = path[n++ % 4];
     snprintf(p, 200, "%s%s", prefix ? prefix : "/tmp/fw_sim", name);
     return p;
+}
+
+static void trace_status(const uint8_t *b, size_t n)
+{
+    if (n < 2 || b[0] != 'S' || b[1] != ',' || access(ctl("_trace"), F_OK) != 0) {
+        return;
+    }
+    FILE *f = fopen(ctl("_trace"), "a");
+    if (f) {
+        fwrite(b, 1, n, f);
+        fclose(f);
+    }
 }
 
 static int pty_main(bool parked)
