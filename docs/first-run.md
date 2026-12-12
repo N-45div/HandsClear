@@ -46,21 +46,26 @@ Power the sticks from 3V3, never 5 V.
 
 Joystick B's button is the start button. Nothing else starts the arm.
 
-## 2. Fit the servos (first time only)
+## 2. Line the arm up with its servos (first time only)
 
-Do this once, when you build the arm. Take the horns off the servos first.
+Do this also when the arm is already built. Nobody knows yet at which angles the
+parts were fitted. If they do not match, the arm jumps when it gets power.
+So the servos turn once with nothing on them.
 
-1. Flash `firmware/servo_center/servo_center.ino`. It puts all four servos at 90 degrees.
-2. Give the servos power. Wait until they stop. Pull the plug.
-3. Fit the horns and the arm parts so each servo's middle (90 degrees) is where
-   you want it, with the base straight ahead.
-   The rest pose of the real firmware is, in servo degrees: base 90, shoulder 45, elbow 142, gripper 90.
-   `servo_center` only finds the middle. It does not stand at the rest pose by itself.
-   Put the arm at the rest pose by hand later, with no power (step 4).
-4. Check by hand that no part can reach the table or another part.
-   Nothing may be forced.
+The **rest pose** is: base straight ahead, upper arm straight up, forearm level
+and pointing forward, jaws half open.
 
-If the arm is already built, skip this step.
+1. Everything unplugged. Take the arm parts off the servos, so that every servo
+   can turn without moving anything: undo the small screw in the middle of each
+   horn and pull the horn off.
+2. Do step 3 and step 4 like this, with the parts off. When you plug in the
+   adapter, the servos turn to their rest angles. Wait until they are still.
+3. Unplug the adapter, then the USB cable. From now on do not turn a servo by hand.
+4. Put each part back on its servo in the rest pose. The teeth allow only some
+   positions: take the nearest one. Put the screws back.
+5. Check by eye that no part touches the table, a cable or another part.
+
+Then do step 4 again, now with the arm on it. It should hardly move.
 
 ## 3. Flash the board
 
@@ -92,7 +97,8 @@ The order matters.
 
 1. Unplug the servo adapter.
 2. Take every block out of the gripper.
-3. Put the arm in the rest pose, resting on a support: a box or some books
+3. Put the arm in the rest pose (base straight ahead, upper arm straight up,
+   forearm level, jaws half open). Let it rest on a support: a box or some books
    under the forearm. Nobody holds it.
 4. Take your hands away.
 5. Close the stop switch. If the board says `LATCHED`, run
@@ -102,7 +108,8 @@ The order matters.
    `Parked`. It then tells you to plug in the adapter.
 8. Keep your hands away. Plug in the adapter.
 
-The servos now hold the rest pose. If a part moves a lot, pull the plug and fix the pose first.
+The servos now hold the rest pose. If a part moves a lot, pull the plug. Then the
+pose was wrong, or the parts do not match the servos: do step 2.
 If `park` says it failed, do not plug in. Read the last section.
 
 ## 5. Calibrate
