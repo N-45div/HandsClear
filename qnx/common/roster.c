@@ -5,7 +5,15 @@
 #include <string.h>
 
 #define ROSTER_MAGIC    0x4d4f4f52u
-#define ROSTER_VERSION  1u
+#define ROSTER_VERSION  2u
+
+/* Version 1 had no visit ids; such a file still loads. */
+typedef struct { char name[SB_NAME_MAX]; char code[SB_CODE_MAX]; } v1_person_t;
+typedef struct {
+    uint32_t    magic, version, seq, n;
+    v1_person_t who[SB_ROSTER_MAX];
+    uint32_t    crc;
+} v1_roster_t;
 
 static uint32_t crc32(const void *data, size_t len)
 {
@@ -70,11 +78,25 @@ static int find(const sb_roster_t *r, const char *name)
     return -1;
 }
 
-static void set(sb_person_t *p, const char *name, const char *code)
+int sb_visit_ok(const char *s)
+{
+    if (strnlen(s, SB_VISIT_MAX) != SB_VISIT_MAX - 1) {
+        return 0;
+    }
+    for (int i = 0; i < SB_VISIT_MAX - 1; i++) {
+        if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f'))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void set(sb_person_t *p, const char *name, const char *code, const char *visit)
 {
     memset(p, 0, sizeof(*p));
     snprintf(p->name, sizeof(p->name), "%s", name);
     snprintf(p->code, sizeof(p->code), "%s", code);
+    snprintf(p->visit, sizeof(p->visit), "%s", visit);
 }
 
 static void drop(sb_roster_t *r, int i)
@@ -96,35 +118,110 @@ void sb_roster_init_unknown(sb_roster_t *r)
     r->magic = ROSTER_MAGIC;
     r->version = ROSTER_VERSION;
     r->n = 1;
-    set(&r->who[0], SB_UNKNOWN, "");
+    set(&r->who[0], SB_UNKNOWN, "", "");
     sb_roster_seal(r);
+}
+
+/* Checks that hold for a person from either version of the file. */
+static int person_ok(const char *name, const char *code, const char *visit)
+{
+    /* The checksum catches damage; this keeps a file written by something
+     * else from leaving text without an end. */
+    return name_ok(name) && (code_ok(code) || !strcmp(name, SB_UNKNOWN)) &&
+           (visit[0] == '\0' || sb_visit_ok(visit));
 }
 
 int sb_roster_load(sb_roster_t *r, const void *buf, size_t len)
 {
     sb_roster_t t;
+    int ok = 0;
     if (len == sizeof(t)) {
         memcpy(&t, buf, sizeof(t));
-        int ok = t.magic == ROSTER_MAGIC && t.version == ROSTER_VERSION &&
-                 t.n <= SB_ROSTER_MAX && t.crc == crc32(&t, offsetof(sb_roster_t, crc));
+        ok = t.magic == ROSTER_MAGIC && t.version == ROSTER_VERSION &&
+             t.n <= SB_ROSTER_MAX && t.crc == crc32(&t, offsetof(sb_roster_t, crc));
         for (uint32_t i = 0; ok && i < t.n; i++) {
-            /* The checksum catches damage; this keeps a file written by
-             * something else from leaving text without an end. */
-            ok = name_ok(t.who[i].name) &&
-                 (code_ok(t.who[i].code) || !strcmp(t.who[i].name, SB_UNKNOWN));
+            ok = person_ok(t.who[i].name, t.who[i].code, t.who[i].visit);
         }
-        if (ok) {
-            *r = t;
-            return 0;
+    } else if (len == sizeof(v1_roster_t)) {
+        v1_roster_t o;
+        memcpy(&o, buf, sizeof(o));
+        ok = o.magic == ROSTER_MAGIC && o.version == 1u && o.n <= SB_ROSTER_MAX &&
+             o.crc == crc32(&o, offsetof(v1_roster_t, crc));
+        memset(&t, 0, sizeof(t));
+        t.magic = ROSTER_MAGIC;
+        t.version = ROSTER_VERSION;
+        t.seq = o.seq;
+        t.n = o.n;
+        for (uint32_t i = 0; ok && i < o.n; i++) {
+            ok = person_ok(o.who[i].name, o.who[i].code, "");
+            set(&t.who[i], o.who[i].name, o.who[i].code, "");
         }
+        sb_roster_seal(&t);
+    }
+    if (ok) {
+        *r = t;
+        return 0;
     }
     sb_roster_init_unknown(r);
     return -1;
 }
 
+int sb_roster_same(const sb_roster_t *a, const sb_roster_t *b)
+{
+    if (a->n != b->n) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < a->n; i++) {
+        if (memcmp(&a->who[i], &b->who[i], sizeof(a->who[i]))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int sb_roster_merge(sb_roster_t *out, const sb_roster_t *a, int a_ok, const sb_roster_t *b, int b_ok)
+{
+    if (!a_ok && !b_ok) {
+        sb_roster_init_unknown(out);
+        return -1;
+    }
+    if (!b_ok || (a_ok && sb_roster_same(a, b))) {
+        *out = *a;
+        return 0;
+    }
+    if (!a_ok) {
+        *out = *b;
+        return 0;
+    }
+    sb_roster_t u = *a;
+    for (uint32_t i = 0; i < b->n; i++) {
+        if (find(&u, b->who[i].name) >= 0) {
+            continue;
+        }
+        if (u.n >= SB_ROSTER_MAX) {         /* more than a list can hold: say "somebody" */
+            sb_roster_init_unknown(out);
+            return 1;
+        }
+        u.who[u.n++] = b->who[i];
+    }
+    u.seq = a->seq > b->seq ? a->seq : b->seq;
+    sb_roster_seal(&u);
+    *out = u;
+    return 1;
+}
+
 int sb_roster_enter(sb_roster_t *r, const char *name, const char *code)
 {
-    if (!name_ok(name) || !code_ok(code) || !strcmp(name, SB_UNKNOWN)) {
+    return sb_roster_enter_v(r, name, code, "");
+}
+
+int sb_roster_enter_v(sb_roster_t *r, const char *name, const char *code, const char *visit)
+{
+    if (visit == NULL) {
+        visit = "";
+    }
+    if (!name_ok(name) || !code_ok(code) || !strcmp(name, SB_UNKNOWN) ||
+        (visit[0] && !sb_visit_ok(visit))) {
         return SB_R_FORMAT;
     }
     if (find(r, name) >= 0) {
@@ -133,19 +230,27 @@ int sb_roster_enter(sb_roster_t *r, const char *name, const char *code)
     if (r->n >= SB_ROSTER_MAX) {
         return SB_R_FULL;
     }
-    set(&r->who[r->n++], name, code);
+    set(&r->who[r->n++], name, code, visit);
     r->seq++;
     return SB_R_OK;
 }
 
 int sb_roster_leave(sb_roster_t *r, const char *name, const char *code)
 {
-    if (!name_ok(name) || !code_ok(code)) {
+    return sb_roster_leave_v(r, name, code, "");
+}
+
+int sb_roster_leave_v(sb_roster_t *r, const char *name, const char *code, const char *visit)
+{
+    if (visit == NULL) {
+        visit = "";
+    }
+    if (!name_ok(name) || !code_ok(code) || (visit[0] && !sb_visit_ok(visit))) {
         return SB_R_FORMAT;
     }
     int i = find(r, name);
-    if (i < 0) {
-        return SB_R_NOT_IN;
+    if (i < 0 || (visit[0] && strcmp(r->who[i].visit, visit))) {
+        return SB_R_NOT_IN;         /* not on the list, or that visit is not */
     }
     if (strcmp(r->who[i].code, code)) {
         return SB_R_CODE;
@@ -169,7 +274,7 @@ int sb_roster_seen(sb_roster_t *r)
     if (r->n != 0) {
         return 0;
     }
-    set(&r->who[r->n++], SB_UNKNOWN, "");
+    set(&r->who[r->n++], SB_UNKNOWN, "", "");
     r->seq++;
     return 1;
 }
@@ -213,18 +318,10 @@ int sb_cam_report(sb_cam_t *c, const char *line, uint64_t now_ms)
         }
         c->veto_at_ms = now_ms;
         if (words[i].said == SB_CAM_HAND) {
-            /* The hand run is every stamp that follows the one before it
-             * within SB_CAM_GONE_MS, in whatever order they arrive. */
-            if (!c->hand_since_ms || t > c->hand_last_ms + SB_CAM_GONE_MS) {
-                c->hand_since_ms = c->hand_last_ms = t;
-            } else if (t + SB_CAM_GONE_MS >= c->hand_since_ms) {
-                if (t < c->hand_since_ms) {
-                    c->hand_since_ms = t;
-                }
-                if (t > c->hand_last_ms) {
-                    c->hand_last_ms = t;
-                }
-            }       /* else: older than the run and apart from it */
+            /* Kept with its own stamp, in whatever order it arrives. */
+            unsigned k = c->hands < SB_CAM_RING ? c->hands++ : c->hand_next;
+            c->hand_next = (k + 1) % SB_CAM_RING;
+            c->hand[k] = t;
         }
         return 0;
     }
@@ -246,6 +343,30 @@ int sb_cam_now(const sb_cam_t *c, uint64_t now_ms)
 
 int sb_cam_person(const sb_cam_t *c, uint64_t now_ms)
 {
-    return sb_cam_now(c, now_ms) == SB_CAM_HAND &&
-           c->hand_last_ms - c->hand_since_ms >= SB_CAM_HAND_MS;
+    int word = sb_cam_now(c, now_ms);
+    if (c->hands == 0 || (word != SB_CAM_HAND && word != SB_CAM_BLIND)) {
+        return 0;
+    }
+    /* The newest hand stamp, then back through the others for as long as no
+     * two neighbours (by stamp) are further apart than SB_CAM_GONE_MS. */
+    uint64_t newest = 0;
+    for (unsigned i = 0; i < c->hands; i++) {
+        if (c->hand[i] > newest) {
+            newest = c->hand[i];
+        }
+    }
+    if (now_ms - newest > SB_CAM_FRESH_MS) {
+        return 0;
+    }
+    uint64_t first = newest;
+    for (int again = 1; again;) {
+        again = 0;
+        for (unsigned i = 0; i < c->hands; i++) {
+            if (c->hand[i] < first && first - c->hand[i] <= SB_CAM_GONE_MS) {
+                first = c->hand[i];
+                again = 1;
+            }
+        }
+    }
+    return newest - first >= SB_CAM_HAND_MS;
 }
