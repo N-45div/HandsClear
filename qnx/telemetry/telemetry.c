@@ -100,8 +100,9 @@ static struct {
     char     ask[16][64];       /* requests waiting, oldest first */
     char     askid[16][9];      /* the sender's own mark for each, or "" */
     int      asks;
-    struct { char id[9]; int err; } ack[8];     /* what the keeper answered, newest last */
+    struct { char id[9]; int err; unsigned n; } ack[8];   /* what the keeper answered, newest last */
     int      acks;
+    unsigned ack_n;             /* counts every answer, so a phone can tell a new one from an old one */
     char     text[640];         /* what /dev/cell said last */
     size_t   len;
     uint64_t at_ns;
@@ -146,7 +147,8 @@ static void *cell_thread(void *arg)
                 cell.acks--;
             }
             memcpy(cell.ack[cell.acks].id, id, sizeof(id));
-            cell.ack[cell.acks++].err = err;
+            cell.ack[cell.acks].err = err;
+            cell.ack[cell.acks++].n = ++cell.ack_n;
         }
         cell.len = n > 0 ? (size_t)n : 0;
         memcpy(cell.text, text, cell.len);
@@ -157,23 +159,38 @@ static void *cell_thread(void *arg)
     return NULL;
 }
 
-/* Sign in or out: "in NAME CODE [ID]". The code goes to the cell keeper and
- * into no log. The ID (8 hex digits) is the sender's mark: the keeper never
- * sees it, the answer to that request comes back under it. */
-static void cell_request(const char *line)
+static int hex8(const char *s)
 {
-    char verb[8], name[24], code[16], id[16] = "", more;
-    int n = sscanf(line, "%7s %23s %15s %15s %c", verb, name, code, id, &more);
-    if ((n != 3 && n != 4) || strlen(id) > 8 || (n == 4 && strlen(id) != 8)) {
-        return;
+    if (strlen(s) != 8) {
+        return 0;
     }
-    for (const char *p = id; *p; p++) {
-        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) {
-            return;
+    for (; *s; s++) {
+        if (!((*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'f'))) {
+            return 0;
         }
     }
+    return 1;
+}
+
+/* Sign in or out. The code goes to the cell keeper and into no log.
+ *   in NAME CODE [ID]          ID, 8 hex digits, marks this request and
+ *                              becomes the id of the visit
+ *   out NAME CODE [ID [VISIT]] ID marks this request; with VISIT only that
+ *                              visit can be signed out
+ * The answer to the request comes back under its ID (put_cell, "ack"). */
+static void cell_request(const char *line)
+{
+    char verb[8], name[24], code[16], id[16] = "", visit[16] = "", more;
+    int n = sscanf(line, "%7s %23s %15s %15s %15s %c", verb, name, code, id, visit, &more);
+    int in = !strcmp(verb, "in");
+    if (n < 3 || n > 5 || (id[0] && !hex8(id)) || (visit[0] && !hex8(visit)) || (in && n > 4)) {
+        return;
+    }
     char ask[64];
-    if (snprintf(ask, sizeof(ask), "%s %s %s", verb, name, code) >= (int)sizeof(ask)) {
+    /* The keeper hears the visit: for "in" that is the request's own id. */
+    if (snprintf(ask, sizeof(ask), "%s %s %s%s%s", verb, name, code,
+                 in ? (id[0] ? " " : "") : (visit[0] ? " " : ""),
+                 in ? id : visit) >= (int)sizeof(ask)) {
         return;
     }
     pthread_mutex_lock(&cell.mu);
@@ -192,12 +209,14 @@ static void put_cell(void)
     char text[sizeof(cell.text)], *save = NULL;
     char aid[8][9];
     int aerr[8], acks;
+    unsigned an[8];
     pthread_mutex_lock(&cell.mu);
     size_t n = sb_now_ns() - cell.at_ns < 1000000000ull ? cell.len : 0;
     memcpy(text, cell.text, n);
     for (int i = 0; i < cell.acks; i++) {
         memcpy(aid[i], cell.ack[i].id, sizeof(aid[i]));
         aerr[i] = cell.ack[i].err;
+        an[i] = cell.ack[i].n;
     }
     acks = cell.acks;
     pthread_mutex_unlock(&cell.mu);
@@ -225,7 +244,7 @@ static void put_cell(void)
     }
     put("%s\"ack\":[", sep);
     for (int i = 0; i < acks; i++) {
-        put("%s[\"%s\",%d]", i ? "," : "", aid[i], aerr[i]);
+        put("%s[\"%s\",%d,%u]", i ? "," : "", aid[i], aerr[i], an[i]);
     }
     put("]},");
 }
@@ -375,6 +394,19 @@ static void handle_cmd(char *line)
     long arg = 0;
     if (!strncmp(line, "in ", 3) || !strncmp(line, "out ", 4)) {
         cell_request(line);
+        return;
+    }
+    if (!strncmp(line, "rearm ", 6)) {
+        /* "rearm NUMBER": the number the screen was shown (8 hex digits) */
+        for (int i = 6; i < 14; i++) {
+            if (!((line[i] >= '0' && line[i] <= '9') || (line[i] >= 'a' && line[i] <= 'f'))) {
+                return;
+            }
+        }
+        if (line[14] == '\0') {
+            sb_log_rt(SLOG2_INFO, "dashboard command: rearm");
+            arm_request(0, line, 14);
+        }
         return;
     }
     int n = sscanf(line, "%15s %ld", word, &arg);
@@ -565,7 +597,12 @@ int main(int argc, char **argv)
             snap.lat_mean_us, snap.exec_last_us, snap.exec_max_us);
         if (up) {
             put("\"driver\":true,\"hold\":%u,\"backend\":%u,", arm.hold, arm.backend);
-            put("\"start\":[%u,%u,%u],", arm.starts, arm.refused, arm.refused_hold);
+            /* The last is the number a start press must carry, or "" */
+            char no[9] = "";
+            if (arm.start_no) {
+                snprintf(no, sizeof(no), "%08x", arm.start_no);
+            }
+            put("\"start\":[%u,%u,%u,\"%s\"],", arm.starts, arm.refused, arm.refused_hold, no);
         } else {
             put("\"driver\":false,\"hold\":null,\"backend\":null,");
         }

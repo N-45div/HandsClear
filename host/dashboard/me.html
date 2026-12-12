@@ -46,12 +46,22 @@ button:focus-visible, input:focus-visible { outline: 3px solid #2f7de1; outline-
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-let at = 0, who = null, locked = false, saved = false, acks = [], asked = null, stale = false;   // asked: {verb, name, id, until}
-let me = sessionStorage.getItem("me"), verb = me ? "out" : "in";                      // me: whose tag this phone is
+// asked: {verb, name, id, visit, base, until}. visits: the sign-in id of each name in who ("-" if none).
+let at = 0, who = null, visits = [], locked = false, saved = false, acks = [], asked = null, stale = false, lastT = null;
+let me = sessionStorage.getItem("me"), visit = sessionStorage.getItem("visit");       // this phone's tag: the name and the id of THIS visit
+if (!visit) me = null;                                                                // a tag from before visits proves nothing
+let verb = me ? "out" : "in";
 const cap = n => n === "unknown" ? "Somebody" : n[0].toUpperCase() + n.slice(1);
 const say = (text, bad, gone) => { $("answer").textContent = text; $("answer").className = bad ? "bad" : ""; stale = !!gone; };   // gone: take it back when the lock is confirmed
 const newId = () => { const b = new Uint8Array(4); crypto.getRandomValues(b); return Array.from(b, x => x.toString(16).padStart(2, "0")).join(""); };
-function mine(name) { me = name; name ? sessionStorage.setItem("me", name) : sessionStorage.removeItem("me"); verb = name ? "out" : "in"; $("name").value = ""; draw(); }
+function mine(name, id) {
+  me = name; visit = name ? id : null;
+  if (name) { sessionStorage.setItem("me", name); sessionStorage.setItem("visit", id); } else { sessionStorage.removeItem("me"); sessionStorage.removeItem("visit"); }
+  verb = name ? "out" : "in"; $("name").value = ""; draw();
+}
+// Is this name on the list as this visit? A visit of "" asks for the name alone.
+const there = (name, id) => who.some((n, i) => n === name && (!id || visits[i] === id));
+const newest = () => acks.reduce((m, x) => Array.isArray(x) && x[2] > m ? x[2] : m, 0);
 
 $("swap").onclick = () => { say(""); if (me) mine(null); else { verb = verb === "in" ? "out" : "in"; draw(); } };
 $("f").addEventListener("submit", async e => {
@@ -64,37 +74,39 @@ $("f").addEventListener("submit", async e => {
   if (verb === "out" && !who.includes(name)) return say(`${cap(name)} is not on the list.`, true);
   let id; try { id = newId(); } catch { return say("This phone cannot make a mark for the request. Stay out.", true); }
   say("Asking the cell…");
-  asked = { verb, name, id, until: performance.now() + 3000 };
-  try { if (!(await fetch("/people", { method: "POST", body: `${verb} ${name} ${code} ${id}` })).ok) fail("Check the name and the code."); }
+  // A sign-in's id is the id of the visit. A sign-out names the visit it ends (when this phone has the tag), and has its own id.
+  asked = { verb, name, id, visit: verb === "in" ? id : me ? visit : "", base: newest(), until: performance.now() + 3000 };
+  try { if (!(await fetch("/people", { method: "POST", body: `${verb} ${name} ${code} ${id}` + (verb === "out" && asked.visit ? " " + asked.visit : "") })).ok) fail("Check the name and the code."); }
   catch { fail("No connection."); }
 });
 
 // "Signed in" takes the cell's answer to THIS request (its mark came back with
-// 0) and three more things: the name is on the list, the list is written down,
-// and the arm's driver itself says it is held for people. Another person's
-// refusal is never shown here, and no answer is never a yes.
-function fail(why) {
+// 0, and newer than anything seen before the press) and three more things:
+// this visit is on the list, the list is written down, and the arm's driver
+// itself says it is held for people. Another person's refusal is never shown
+// here, and no answer is never a yes.
+function fail(why, plain) {
   if (!asked) return;
-  say(why + (asked.verb === "in" ? " You are NOT signed in. Stay out and try again." : " You are still on the list."), true); asked = null;
+  say(plain ? why : why + (asked.verb === "in" ? " You are NOT signed in. Stay out and try again." : " You are still on the list."), true); asked = null;
 }
 function refusal(a, err) {
   if (err === 22) return "Check the name and the code.";
   if (a.verb === "in") return err === 17 ? `${cap(a.name)} is on the list already. Is that you, or the same name twice?` : err === 28 ? "The list is full." : "The cell could not write you down.";
-  return err === 13 ? "Wrong code." : err === 11 ? "Too many wrong codes. Wait a little." : err === 2 ? `${cap(a.name)} is not on the list.` : "The cell could not write the change down.";
+  return err === 13 ? "Wrong code." : err === 11 ? "Too many wrong codes. Wait a little." : err === 2 ? "You are not on the list under this visit." : "The cell could not write the change down.";
 }
+const answered = a => acks.find(x => Array.isArray(x) && x[0] === a.id && x[2] > a.base);
 function judge() {
   if (!asked) return;
-  const a = asked, ack = acks.find(x => Array.isArray(x) && x[0] === a.id);
+  const a = asked, ack = answered(a);
   if (!ack) return;
-  if (ack[1] !== 0) return fail(refusal(a, ack[1]));
-  const on = who.includes(a.name);
-  if (a.verb === "in" ? on && locked : !on && saved) {
-    asked = null; say(a.verb === "in" ? "" : `${cap(a.name)} is signed out.`); mine(a.verb === "in" ? a.name : null);
+  if (ack[1] !== 0) return fail(refusal(a, ack[1]), a.verb === "out" && ack[1] === 2);
+  if (a.verb === "in" ? there(a.name, a.visit) && locked : !there(a.name, a.visit) && saved) {
+    asked = null; say(a.verb === "in" ? "" : `${cap(a.name)} is signed out.`); a.verb === "in" ? mine(a.name, a.id) : mine(null);
   }
 }
 
 function draw() {
-  const out = verb === "out", live = performance.now() - at < 2000 && who, on = me && live && who.includes(me);
+  const out = verb === "out", live = performance.now() - at < 2000 && who, on = me && live && there(me, visit);
   $("nameBox").hidden = !!me; $("name").disabled = !!me;
   $("codeSays").textContent = out ? "Your code" : "Choose a code, 4 to 8 digits";
   $("do").textContent = out ? "I'm out" : "I'm going in"; $("do").value = verb;
@@ -109,9 +121,9 @@ function draw() {
   const box = $("now"), small = document.createElement("small");
   if (!live) { box.className = at ? "full" : ""; box.textContent = at ? "No answer from the cell" : "Connecting"; small.textContent = "Treat it as occupied. Stay out."; }
   else {
-    const others = who.filter(n => n !== me); box.hidden = !!me && !others.length;
+    const others = who.filter((n, i) => !(me && n === me && visits[i] === visit)); box.hidden = !!me && !others.length;
     box.className = who.length ? "full" : "empty";
-    box.textContent = !who.length ? "Nobody is signed in" : others.length > 3 ? `${others.length} people are inside` : others.map(cap).join(", ") + (others.length > 1 ? " are inside" : others[0] === "unknown" ? " may be inside" : " is inside") + (me ? " too" : "");
+    box.textContent = !who.length ? "Nobody is signed in" : others.length > 3 ? `${others.length} people are inside` : others.map(cap).join(", ") + (others.length > 1 ? " are inside" : others[0] === "unknown" ? " may be inside" : " is inside") + (me && on ? " too" : "");
     small.textContent = !who.length ? "Sign in before you go in." : who.includes("unknown") ? "A supervisor has to go and look, and clear it at the controller." : locked ? "The arm cannot start." : "The lock is NOT confirmed. Stay out.";
   }
   if (!live) box.hidden = false;
@@ -120,10 +132,13 @@ function draw() {
 
 new EventSource("/events").onmessage = m => {
   let d; try { d = JSON.parse(m.data); } catch { return; }
+  // A message that comes late, or twice, must not undo what a newer one said. (A clock that jumps back a long way is a restart.)
+  if (typeof d.t === "number") { if (lastT !== null && d.t <= lastT && lastT - d.t < 60000) return; lastT = d.t; }
   at = performance.now();
   const c = d.cell;
-  if (!c) { who = null; locked = saved = false; acks = []; draw(); return; }
+  if (!c) { who = null; visits = []; locked = saved = false; acks = []; draw(); return; }
   who = c.inside.split(" ").slice(1);
+  visits = (c.visits || "").split(" ").filter(Boolean);
   saved = c.record === "written";
   locked = saved && c.driver === "told" && !!(d.ctl && d.ctl.driver && d.ctl.hold & 16);
   acks = Array.isArray(c.ack) ? c.ack : [];
@@ -132,8 +147,8 @@ new EventSource("/events").onmessage = m => {
 setInterval(() => {
   draw();
   if (!asked || performance.now() <= asked.until) return;
-  const a = asked, own = acks.some(x => Array.isArray(x) && x[0] === a.id && x[1] === 0);
-  if (a.verb === "in" && own && who && who.includes(a.name)) { asked = null; mine(a.name); say("You are on the list, but the lock is NOT confirmed. Stay out and call the supervisor.", true, true); }
+  const a = asked, own = answered(a) && answered(a)[1] === 0;
+  if (a.verb === "in" && own && who && there(a.name, a.visit)) { asked = null; mine(a.name, a.id); say("You are on the list, but the lock is NOT confirmed. Stay out and call the supervisor.", true, true); }
   else if (a.verb === "in" && !own) { asked = null; say("No answer for this phone. If your name is on the list, the lock is NOT confirmed here. Stay out and call the supervisor.", true); }
   else fail("No answer from the cell.");
 }, 250);

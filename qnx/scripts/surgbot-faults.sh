@@ -48,7 +48,7 @@ observe()
 move()
 {
     before=$joints
-    echo rearm >/dev/surgarm || return 1
+    "$A" press 2>/dev/null || return 1     # "rearm NUMBER", the number the arm shows now
     sleep 0.3
     sample && [ "$mask" = 0 ] && [ "$joints" != "$before" ] &&
         [ "$ctl" -gt 0 ] && [ "$mon" -gt 0 ]

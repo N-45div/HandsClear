@@ -160,7 +160,9 @@ $("estop").onclick = () => send("estop");
 // Only the simulated arm is reset and started from here. The real one has its own
 // buttons. Reset and start are two presses, as there.
 $("reset").onclick = () => send("resume");
-$("start").onclick = () => { if (last && last.ctl.backend === 0) send("rearm"); };
+// A press carries the number the arm showed with its last state: the arm takes it only while that
+// state is still the one it is in, so a press cannot wait around and start it later.
+$("start").onclick = () => { if (last && last.ctl.backend === 0) send("rearm" + (last.ctl.start && last.ctl.start[3] ? " " + last.ctl.start[3] : "")); };
 document.addEventListener("keydown", e => { if (e.code === "Space" && e.target === document.body) { e.preventDefault(); send("estop"); } });
 
 const cap = n => n === "unknown" ? "Somebody" : n[0].toUpperCase() + n.slice(1);
@@ -211,7 +213,8 @@ const ago = ms => ms < 1500 ? "now" : ms < 90000 ? Math.round(ms / 1000) + " s a
 let drawn = null;
 function drawLog(d) {
   const hs = d.history, box = $("log");
-  const rows = hs ? hs.slice().reverse().map(h => ({ key: "h" + h.n, at: h.before ? "before restart" : ago(d.t - h.t), text: h.text, bad: h.bad, no: "#" + h.n }))
+  // The diary's own start is in /dev/history; here it would push down what matters.
+  const rows = hs ? hs.filter(h => h.text !== "History program started.").reverse().map(h => ({ key: "h" + h.n, at: h.before ? "before restart" : ago(d.t - h.t), text: h.text, bad: h.bad, no: "#" + h.n }))
                   : mine.map((m, i) => ({ key: "m" + m.at + m.text + i, at: m.at, text: m.text, bad: m.bad, no: "" }));
   const key = rows.map(r => r.key).join();
   if (key !== drawn) {

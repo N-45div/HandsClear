@@ -40,6 +40,7 @@ MODEL = os.path.join(HERE, "palm_detection_mediapipe_2023feb.onnx")
 SIDE = 192                       # the model looks at 192 x 192 pixels
 MARKERS = (0, 1)                 # DICT_4X4_50, at two far corners of the cell
 FROZEN_AFTER = 4                 # identical pictures in a row
+BUFFERED = 0.3                   # a read faster than this part of a picture interval came from a buffer
 DICT = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
 COLORS = {"clear": (74, 119, 20), "hand": (31, 32, 200), "blind": (5, 150, 220)}
 
@@ -50,11 +51,15 @@ cv2.setNumThreads(4)
 
 
 class Camera:
-    """Keeps only the newest picture, and counts them."""
+    """Keeps only the newest picture, and counts them. A picture that came out of
+    the driver's buffer is thrown away: the stamp that goes with a picture is
+    taken before it, and a buffered one is older than that."""
 
-    def __init__(self, source):
-        self.live = source.isdigit()
-        if self.live:
+    def __init__(self, source, cap=None):
+        self.live = cap is not None or source.isdigit()
+        if cap is not None:             # a test brings its own camera
+            self.cap = cap
+        elif self.live:
             self.cap = cv2.VideoCapture(int(source), cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY)
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
@@ -64,13 +69,19 @@ class Camera:
         if not self.cap.isOpened():
             sys.exit(f"cannot open {source}")
         self.cond = threading.Condition()
-        self.count, self.frame, self.ended = 0, None, False
+        self.count, self.frame, self.ended, self.dropped = 0, None, False, 0
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
         period = 1 / (self.cap.get(cv2.CAP_PROP_FPS) or 30)
         while True:
+            began = time.monotonic()
             ok, frame = self.cap.read()
+            # A read that returns at once, far sooner than the camera makes a
+            # picture, did not wait for one: it was already in a buffer.
+            if ok and self.live and time.monotonic() - began < BUFFERED * period:
+                self.dropped += 1
+                continue
             with self.cond:
                 if ok:
                     self.frame, self.count = frame, self.count + 1

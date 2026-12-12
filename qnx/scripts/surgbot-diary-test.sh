@@ -45,7 +45,7 @@ settle()
     return 1
 }
 cell()     { echo "$*" >/dev/cell; } 2>/dev/null
-start()    { echo rearm >/dev/surgarm; } 2>/dev/null
+start()    { "$A" press; } 2>/dev/null
 moves()    { sample; a=$pose; sleep 0.4; sample && [ "$mask" = 0 ] && [ "$a" != "$pose" ]; }
 go()       { start && moves; }
 no()       { ! "$@"; }

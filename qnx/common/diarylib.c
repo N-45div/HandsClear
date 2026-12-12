@@ -358,7 +358,7 @@ uint32_t sb_event_text(const sb_event_t *e, const char *names, char *out, size_t
         } else if (!e->arg) {
             snprintf(out, cap, "Start refused: no controller is connected.");
         } else {
-            snprintf(out, cap, "Start button pressed, not accepted.");
+            snprintf(out, cap, "Start refused: an old press.");
         }
         bad = SB_HF_BAD;
         break;

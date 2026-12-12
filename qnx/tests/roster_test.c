@@ -1,4 +1,5 @@
 /* roster_test.c - the who-is-inside rules. Runs on the build machine too. */
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -214,6 +215,149 @@ static void camera_order(void)
     CHECK(sb_cam_now(&k, 9001 + SB_CAM_FRESH_MS) == SB_CAM_SILENT);
 }
 
+static void visits(void)
+{
+    sb_roster_t r = empty();
+    CHECK(sb_roster_enter_v(&r, "maya", "1234", "0a1b2c3d") == SB_R_OK);
+    CHECK(sb_roster_enter_v(&r, "ravi", "5678", "") == SB_R_OK);
+    CHECK(sb_roster_enter_v(&r, "zoe", "1111", "0A1B2C3D") == SB_R_FORMAT);   /* lower case only */
+    CHECK(sb_roster_enter_v(&r, "zoe", "1111", "0a1b2c3") == SB_R_FORMAT);
+    CHECK(sb_roster_enter_v(&r, "zoe", "1111", "0a1b2c3dd") == SB_R_FORMAT);
+    CHECK(sb_roster_enter_v(&r, "zoe", "1111", "0a1b2c3g") == SB_R_FORMAT && r.n == 2);
+    /* Out with an id works for that visit only, even with the right code. */
+    CHECK(sb_roster_leave_v(&r, "maya", "1234", "ffffffff") == SB_R_NOT_IN && r.n == 2);
+    CHECK(sb_roster_leave_v(&r, "ravi", "5678", "0a1b2c3d") == SB_R_NOT_IN && r.n == 2);
+    CHECK(sb_roster_leave_v(&r, "maya", "9999", "0a1b2c3d") == SB_R_CODE && r.n == 2);
+    CHECK(sb_roster_leave_v(&r, "maya", "1234", "0a1b2c3d") == SB_R_OK && r.n == 1);
+    /* Without an id, name and code are enough, as before. */
+    CHECK(sb_roster_enter_v(&r, "maya", "4321", "11112222") == SB_R_OK);
+    CHECK(sb_roster_leave(&r, "maya", "4321") == SB_R_OK && sb_roster_leave_v(&r, "ravi", "5678", NULL) == SB_R_OK);
+    CHECK(r.n == 0);
+    /* The id is in the record. */
+    sb_roster_t back;
+    sb_roster_enter_v(&r, "maya", "1234", "0a1b2c3d");
+    sb_roster_seal(&r);
+    CHECK(sb_roster_load(&back, &r, sizeof(r)) == 0 && !strcmp(back.who[0].visit, "0a1b2c3d"));
+    r.who[0].visit[3] = 'Z';                      /* damaged id, good checksum */
+    sb_roster_seal(&r);
+    CHECK(sb_roster_load(&back, &r, sizeof(r)) == -1 && back.n == 1 && !strcmp(back.who[0].name, SB_UNKNOWN));
+}
+
+/* A record written before visits: 16 bytes, 8 x (name 16, code 9), crc. */
+static uint32_t crc_of(const void *data, size_t len)
+{
+    const unsigned char *p = data;
+    uint32_t c = 0xffffffffu;
+    while (len--) {
+        c ^= *p++;
+        for (int i = 0; i < 8; i++) {
+            c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+        }
+    }
+    return ~c;
+}
+
+static void old_files(void)
+{
+    unsigned char old[220];
+    memset(old, 0, sizeof(old));
+    uint32_t head[4] = { 0x4d4f4f52u, 1u, 7u, 2u };
+    memcpy(old, head, sizeof(head));
+    memcpy(old + 16, "maya", 4);
+    memcpy(old + 16 + 16, "1234", 4);
+    memcpy(old + 16 + 25, "ravi", 4);
+    memcpy(old + 16 + 25 + 16, "5678", 4);
+    uint32_t crc = crc_of(old, 216);
+    memcpy(old + 216, &crc, 4);
+    sb_roster_t r;
+    CHECK(sb_roster_load(&r, old, sizeof(old)) == 0 && r.n == 2);
+    CHECK(!strcmp(r.who[0].name, "maya") && !strcmp(r.who[1].code, "5678") && !r.who[0].visit[0]);
+    CHECK(sb_roster_leave(&r, "maya", "1234") == SB_R_OK && r.n == 1);
+    old[20] ^= 1;                                   /* a damaged old one is still unknown */
+    CHECK(sb_roster_load(&r, old, sizeof(old)) == -1 && r.n == 1 && !strcmp(r.who[0].name, SB_UNKNOWN));
+    CHECK(sb_roster_load(&r, old, sizeof(old) - 1) == -1);
+}
+
+static void two_copies(void)
+{
+    sb_roster_t a = empty(), b = empty(), out;
+    sb_roster_enter_v(&a, "maya", "1234", "0a1b2c3d");
+    sb_roster_enter_v(&a, "ravi", "5678", "");
+    b = a;
+    /* Same twice, or one only, or none. */
+    CHECK(sb_roster_merge(&out, &a, 1, &b, 1) == 0 && sb_roster_same(&out, &a));
+    CHECK(sb_roster_merge(&out, &a, 1, &b, 0) == 0 && sb_roster_same(&out, &a));
+    CHECK(sb_roster_merge(&out, &a, 0, &b, 1) == 0 && sb_roster_same(&out, &b));
+    CHECK(sb_roster_merge(&out, &a, 0, &b, 0) == -1 && out.n == 1 && !strcmp(out.who[0].name, SB_UNKNOWN));
+    /* They differ: a person too many is safe, one too few is not. */
+    CHECK(sb_roster_leave(&b, "ravi", "5678") == SB_R_OK);
+    CHECK(sb_roster_merge(&out, &b, 1, &a, 1) == 1 && out.n == 2);
+    CHECK(sb_roster_merge(&out, &a, 1, &b, 1) == 1 && out.n == 2);
+    CHECK(!strcmp(out.who[0].name, "maya") || !strcmp(out.who[1].name, "maya"));
+    CHECK(!strcmp(out.who[0].name, "ravi") || !strcmp(out.who[1].name, "ravi"));
+    /* The union can be written and loaded. */
+    sb_roster_t back;
+    CHECK(sb_roster_load(&back, &out, sizeof(out)) == 0 && back.n == 2);
+    /* Too many for one list: somebody. */
+    sb_roster_t full = empty(), other = empty();
+    for (int i = 0; i < SB_ROSTER_MAX; i++) {
+        char n1[4] = { 'p', (char)('0' + i), 0 }, n2[4] = { 'q', (char)('0' + i), 0 };
+        sb_roster_enter(&full, n1, "1234");
+        sb_roster_enter(&other, n2, "1234");
+    }
+    CHECK(sb_roster_merge(&out, &full, 1, &other, 1) == 1 && out.n == 1 && !strcmp(out.who[0].name, SB_UNKNOWN));
+    /* The same name with other codes: the first copy's person stays, no second one. */
+    sb_roster_t c = empty(), d = empty();
+    sb_roster_enter_v(&c, "maya", "1234", "0a1b2c3d");
+    sb_roster_enter_v(&d, "maya", "4321", "11112222");
+    CHECK(sb_roster_merge(&out, &c, 1, &d, 1) == 1 && out.n == 1 && !strcmp(out.who[0].code, "1234"));
+}
+
+static void camera_sequences(void)
+{
+    /* Stamps 1600, 1000, 1400 arriving around 1700: 600 ms of hand. */
+    sb_cam_t a = { 0 };
+    CHECK(sb_cam_report(&a, "hand 1600", 1650) == 0 && !sb_cam_person(&a, 1650));
+    CHECK(sb_cam_report(&a, "hand 1000", 1700) == 0 && !sb_cam_person(&a, 1700));  /* 600 apart: two hands */
+    CHECK(sb_cam_report(&a, "hand 1400", 1710) == 0 && sb_cam_person(&a, 1710));
+    CHECK(sb_cam_now(&a, 1710) == SB_CAM_HAND);
+    /* A hand, a newer blind, then an older hand between: still 300 ms of hand. */
+    sb_cam_t b = { 0 };
+    CHECK(sb_cam_report(&b, "hand 1000", 1450) == 0);
+    CHECK(sb_cam_report(&b, "blind 1400", 1455) == 0 && !sb_cam_person(&b, 1455));
+    CHECK(sb_cam_report(&b, "hand 1300", 1460) == 0);
+    CHECK(sb_cam_now(&b, 1460) == SB_CAM_BLIND && sb_cam_person(&b, 1460));
+    /* Eleven reports, all out of order, 30 ms apart in their stamps. */
+    sb_cam_t c = { 0 };
+    static const int order[] = { 5, 2, 9, 0, 7, 3, 10, 1, 8, 4, 6 };
+    for (unsigned i = 0; i < sizeof(order) / sizeof(order[0]); i++) {
+        char line[32];
+        snprintf(line, sizeof(line), "hand %d", 3000 + 30 * order[i]);
+        CHECK(sb_cam_report(&c, line, 3350 + i) == 0);
+    }
+    CHECK(sb_cam_person(&c, 3360));
+    /* Gaps over SB_CAM_GONE_MS are not one hand, in any order. */
+    sb_cam_t d = { 0 };
+    CHECK(sb_cam_report(&d, "hand 5800", 5850) == 0 && sb_cam_report(&d, "hand 5100", 5860) == 0);
+    CHECK(sb_cam_report(&d, "hand 5450", 5870) == 0 && sb_cam_person(&d, 5870));    /* 350 each: joined */
+    sb_cam_t e = { 0 };
+    CHECK(sb_cam_report(&e, "hand 5900", 5950) == 0 && sb_cam_report(&e, "hand 5300", 5960) == 0);
+    CHECK(!sb_cam_person(&e, 5960));                                                /* 600 apart: separate */
+    /* A hand of the past does not make a person of a clear picture. */
+    CHECK(sb_cam_report(&e, "clear 5990", 6000) == 0 && !sb_cam_person(&e, 6401));
+    /* Equal stamps: after the hold time the hand still wins, in both orders. */
+    sb_cam_t f = { 0 }, g = { 0 };
+    CHECK(sb_cam_report(&f, "hand 7000", 7010) == 0 && sb_cam_report(&f, "clear 7000", 7020) == 0);
+    CHECK(sb_cam_report(&g, "clear 7000", 7010) == 0 && sb_cam_report(&g, "hand 7000", 7020) == 0);
+    CHECK(sb_cam_now(&f, 7010 + SB_CAM_VETO_MS + 1) == SB_CAM_HAND);
+    CHECK(sb_cam_now(&g, 7020 + SB_CAM_VETO_MS + 1) == SB_CAM_HAND);
+    /* One millisecond later in its stamp, the clear wins after the hold time. */
+    sb_cam_t h = { 0 };
+    CHECK(sb_cam_report(&h, "hand 7000", 7010) == 0 && sb_cam_report(&h, "clear 7001", 7020) == 0);
+    CHECK(sb_cam_now(&h, 7010 + SB_CAM_VETO_MS) == SB_CAM_HAND);
+    CHECK(sb_cam_now(&h, 7010 + SB_CAM_VETO_MS + 1) == SB_CAM_CLEAR);
+}
+
 int main(void)
 {
     not_knowing_is_occupied();
@@ -223,6 +367,10 @@ int main(void)
     unknown_person();
     camera();
     camera_order();
+    camera_sequences();
+    visits();
+    old_files();
+    two_copies();
     printf(fails ? "roster_test: %d FAILED\n" : "roster_test: all passed\n", fails);
     return fails != 0;
 }
