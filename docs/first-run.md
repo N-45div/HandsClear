@@ -21,12 +21,23 @@ numbers that do not fit.
   before the first power-on. A jumper is not a stop switch while the servos
   have power. Use a jumper only on a bench with no servo power.
 - Servo power comes from the 5 V adapter, never from the ESP32 pins. All grounds are joined.
-- Park again after every reset, flash, USB replug, or loss of servo power
-  (step 4). Servo power can be lost without the board noticing. If you
-  are not sure, park again.
-- The arm has no position sensors. If a joint is stuck or slips, nothing tells you.
+- After ANY loss of servo power, or if you are in doubt: adapter out, arm on its
+  support, press the reset button on the board, then park (step 4). Servo power
+  can be lost without the board noticing. The park tool refuses while the board
+  still has its old pose, and that is on purpose.
+- Never press the reset button with a block in the jaws, or without the support
+  under the arm. The servo signals stop and the arm falls.
+- The arm has no position sensors. If a joint is stuck, slips or stalls, nothing
+  tells you. So the jaws can open above the table. Use light blocks only.
   Watch the arm with your own eyes.
-- Test the stops without a block, and slowly, first.
+- No block until every stop has been tested (step 9). The first movement and all
+  the stop tests are without a block.
+- Never jog with a block in the jaws.
+- `com_bridge.py` and `armlink.py` both need the COM port. Close `com_bridge.py`
+  (Ctrl+C) before every `armlink.py` command. Start it again after.
+- Measure with a ruler only when the adapter is out.
+- The 5 V adapter must be strong enough. A 2 A one can be too weak for four servos
+  at once. If servos twitch or the arm sinks, stop and pull the plug. Use a 5 V 3 to 4 A adapter.
 
 ## 1. Wire the joysticks
 
@@ -64,6 +75,8 @@ and pointing forward, jaws half open.
 4. Put each part back on its servo in the rest pose. The teeth allow only some
    positions: take the nearest one. Put the screws back.
 5. Check by eye that no part touches the table, a cable or another part.
+6. Plug the USB cable in again. Do not flash again, and do not do the board check
+   again, unless something changed.
 
 Then do step 4 again, now with the arm on it. It should hardly move.
 
@@ -92,7 +105,7 @@ Press Ctrl+C.
 
 ## 4. Park the arm
 
-Do this after every reset, flash, USB replug, or loss of servo power.
+Do this after every flash, every USB replug, and after any loss of servo power or any doubt.
 The order matters.
 
 1. Unplug the servo adapter.
@@ -100,13 +113,17 @@ The order matters.
 3. Put the arm in the rest pose (base straight ahead, upper arm straight up,
    forearm level, jaws half open). Let it rest on a support: a box or some books
    under the forearm. Nobody holds it.
-4. Take your hands away.
-5. Close the stop switch. If the board says `LATCHED`, run
+4. Close `com_bridge.py` if it runs.
+5. If the board still has its old pose (after a loss of servo power, or a doubt),
+   `park` says "The board already has a pose" and does nothing. Then press the
+   reset button on the board. The board now has no pose and is `LATCHED`.
+6. Take your hands away.
+7. Close the stop switch. If the board says `LATCHED`, run
    `python host/tools/armlink.py resume COM5` first.
-6. Run `python host/tools/armlink.py park COM5`. Read what it says. Type `PARK`.
-7. The tool brings the four servos up one at a time. Wait until it says
+8. Run `python host/tools/armlink.py park COM5`. Read what it says. Type `PARK`.
+9. The tool brings the four servos up one at a time. Wait until it says
    `Parked`. It then tells you to plug in the adapter.
-8. Keep your hands away. Plug in the adapter.
+10. Keep your hands away. Plug in the adapter.
 
 The servos now hold the rest pose. If a part moves a lot, pull the plug. Then the
 pose was wrong, or the parts do not match the servos: do step 2.
@@ -116,7 +133,8 @@ If `park` says it failed, do not plug in. Read the last section.
 
 Calibration moves the arm, a little at a time and slowly. Before you start:
 
-- No block in the jaws. Nothing under or beside the arm.
+- No block in the jaws, and no block anywhere near them. Nothing under or beside the arm.
+- Close `com_bridge.py` (the COM port).
 - Hands out of the way.
 - The plug of the servo adapter within reach. Pull it if anything is wrong.
 - Shoulder and elbow start high above the table. Keep them high.
@@ -130,12 +148,24 @@ servo at a time, in a small range of its own, and wiggles it. It asks which join
 and which way. It refuses to go on if a joint is not on the servo it expects.
 It records an angle only after the board reported that angle back.
 
+The shoulder may lean up to 50 degrees forward. Leaning forward lowers the jaws.
+Watch them. Mark the limit while the jaws are still at least 3 cm over the table.
+The elbow and the base have a smaller range.
+
+The gripper: lay the block on the table beside the arm, out of its reach. Open the jaws
+and mark it. Then close them until the gap looks a little narrower than the block. You judge
+by eye. Mark that as closed. Never put the block in the jaws here.
+
 If the board stops (stop switch, lost link), calibration stops and says so. Nothing is saved.
-Pull the plug, find the cause, then resume and park again, and start over.
+Pull the plug, find the cause, then do the steps of step 4 again, and start over.
 
 Mark the limits with a margin. Pull every limit about five degrees inward afterwards.
-It also asks three lengths in mm: table to the shoulder shaft, shoulder shaft to
-elbow shaft, elbow shaft to the middle between the jaws. It saves `arm_calib.json`.
+The marked angles are saved in `arm_calib.json` when the gripper is done.
+Then the tool asks you to do three things in this order: put a support under the arm,
+open the stop switch, pull the plug of the adapter. Only then type `MEASURE`.
+It asks three lengths in mm: table to the shoulder shaft, shoulder shaft to
+elbow shaft, elbow shaft to the middle between the jaws. Measure with the adapter out.
+The lengths are added to the file.
 
 Then turn it into numbers. This checks that the pins are in the right order too:
 
@@ -143,35 +173,49 @@ Then turn it into numbers. This checks that the pins are in the right order too:
 python host/tools/armconf.py arm_calib.json
 ```
 
+It also prints a suggestion for `POINTS`, `PICK` and `CARRY` that fits your lengths and limits.
+If nothing fits, it says which limit is in the way.
+
 ## 6. Write arm.conf
 
 Copy `qnx/scripts/arm.conf` to a place you can edit. Replace the first five
 lines of numbers with the output of step 5: `SB_LINKS`, `INVERT`, `Q90`, `GRIP`, `SB_LIMITS`.
 The limits are joint angles, not servo angles. `armconf.py` has done the conversion. Do not type raw servo angles there.
-Then measure and write these four. Distances are in mm from the base axis on the table.
+Then write these four. Distances are in mm from the base axis on the table.
 x is forward (where the arm points when straight ahead). y is left, seen from behind the arm.
 
 | Name | What to measure |
 |---|---|
-| `POINTS` | `x1,y1,x2,y2`: the middle of the two places where the block stands |
-| `PICK` | height of the middle between the jaws above the table when it holds the block |
+| `POINTS` | `x1,y1,x2,y2`: the middle of the two places where the block stands. Measure them, or put the blocks where the suggestion of `armconf.py` says |
+| `PICK` | height of the middle between the jaws above the table when it holds the block. Measure it. The suggestion of `armconf.py` is only a height that fits |
 | `CARRY` | the same height while carrying. Clearly above the block and everything else |
 | `SPEED` | start with 20. The most allowed is 70 |
 
-Every number must be in the file. If one is missing, the stack does not start
-and says which one.
+When you know `PICK`, run `python host/tools/armconf.py arm_calib.json --pick MM` with your
+number. The `POINTS` and `CARRY` it suggests then fit that height.
 
-Also check `GRIP`. The second number must be the servo angle where the jaws hold
-your block firmly and the servo does not strain or hum. Find it with
-`python host/tools/armlink.py jog COM5` and the block in the jaws. Jog moves only
-while you hold a stick button and only a short way from where it began. It
-stops when the program stops. Ctrl+C when done.
+Every number must be in the file. If one is missing, the stack does not start
+and says which one. Numbers from your shell do not replace a missing one.
+
+Also check `GRIP`. The second number is the servo angle of the closed jaws. Start with the
+`closed` number of `calib`: a gap a little narrower than your block. Run the cycle (step 8
+and later) and see if the block slips. If it does, make the second number 3 degrees
+further from the first one, and run again. Change it by 3 degrees between runs, never
+more. The servo must not strain or hum.
+Do not find it with `jog` and a block in the jaws: never jog with a block.
+
+`python host/tools/armlink.py jog COM5` is for looking at the arm without a block.
+Close `com_bridge.py` first. Jog starts only after one hold from the tool, and moves
+only while you hold a stick button, after you let go of all of them once. It moves
+only a short way from where it began. If the link is lost for a moment it ends and
+says so. Run it again if you want to go on. Ctrl+C when done.
 
 The two block places must be far enough apart for the arm to move between them.
 
 ## 7. Start the stack
 
 Close the monitor and `jog` windows first: only one program may use the COM port.
+All `armlink.py` commands are done by now. `com_bridge.py` is the only one that keeps the port.
 The commands start from the repository folder.
 The board must be parked and the adapter plugged in (step 4).
 
@@ -185,14 +229,17 @@ The board must be parked and the adapter plugged in (step 4).
 ssh root@172.31.1.246 'DEVARM_ARGS="-s /dev/ser2" SAFETY_ARGS="-w 40000 -m 64" CELL_ARGS="-N" /data/surgbot/surgbot-start.sh'
 ```
 
-`SAFETY_ARGS` is the setting for the virtual machine. `CELL_ARGS="-N"` means no camera is asked. Nobody watches for hands then, so
-keep everybody away from the arm. Leave it out when the camera runs: with the real arm, needing the camera is the default.
-The arm then also waits for the camera to say the cell is clear.
+`SAFETY_ARGS` is the setting for the virtual machine. `CELL_ARGS="-N"` means no camera is asked.
+The first movement and the stop tests stay without the camera. Nobody but you is in the room,
+and your hand is at the plug. Nobody watches for hands then, so keep everybody else away from
+the arm. The camera comes in step 10.
+The job is the cycle of `arm.conf`. The script runs `armctl -K` on it first. An
+`ARMCTL_ARGS` of your own is accepted only with `-C` and only if that check passes.
 
 What must happen: the script prints the process list and the people list.
 A missing `arm.conf`, a missing number or a bad number stops the script at once
 with a plain sentence and **nothing is started**.
-Fix the file, copy it again, and rerun step 5.
+Fix the file, copy it again, and run item 5 of this list again.
 The script also checks the first path from the rest pose: straight up, across at
 carry height, then down. It never goes diagonally down. If that path does not fit
 your limits, it refuses.
@@ -230,14 +277,19 @@ It then never closes the jaws first. What must happen, slowly:
    the block may be going.
 5. Then it picks and carries the block between the two places, again and again.
 
+Do this with no block. The jaws close on nothing, on the gap you marked.
+If the arm cannot take that way from where it stands (the way up, across and down),
+it does not move at all. It writes a plain sentence to the log:
+`ssh root@172.31.1.246 slog2info | grep armctl`. Park the arm (step 4), then press B again.
+
 Nothing may jump. The jaws open only at the bottom, over a block place.
-Pull the plug (step 10) if anything is wrong. Watch one whole round at `SPEED` 20.
+Pull the plug (step 12) if anything is wrong. Watch one whole round at `SPEED` 20.
 Only then raise it a little at a time.
 
 ## 9. Test every stop
 
-Do each one with the arm moving, at `SPEED` 20, first with no block in the jaws.
-Then do it with a block. After each test the arm must
+Do each one with the arm moving, at `SPEED` 20, with no block in the jaws.
+Do all of them before the first block. After each test the arm must
 stay exactly where it was, jaws as they were.
 
 1. **Stop switch.** Open it. The arm stops. Close it. Press B once: nothing moves
@@ -248,14 +300,27 @@ stay exactly where it was, jaws as they were.
 3. **B held down.** Hold B while the person signs out. The arm must not start.
    Let go, wait, press again. Only a new press starts it.
 4. **The link.** Close the `com_bridge.py` window with Ctrl+C. The arm stops.
-   Start the bridge again. The arm stays stopped until B is pressed.
+   Start the bridge again. The arm stays stopped until B is pressed. After that press
+   it does not simply go on: it goes up first, then across to the nearer place, and so on, as in step 8.
 5. **Controller.** `ssh root@172.31.1.246 'slay -f armctl'`. It stops, restarts by itself,
    and stays stopped until B is pressed. It forgets its step and goes up first (step 8).
-6. **A board reset.** Press the reset button on the board. All servo signals stop, and the arm may sag.
-   This is the reason for the rules above.
-   Park again (step 4) before you go on.
+6. **A board reset.** The arm is on its support and has no block. Press the reset button on the board.
+   All servo signals stop, and the arm may sag. This is the reason for the rules above.
+   Pull the plug, then park again (step 4) before you go on.
 
 `cat /dev/surgarm` always says why the arm is stopped and how many presses of B were refused.
+
+## 10. Turn the camera on
+
+Only after every stop test passed. Start the stack again, without `CELL_ARGS="-N"`, as in
+[build.md](build.md#the-camera-ai): `CELL_ARGS=" "`, the two markers, and the detector.
+The arm is held until the camera says the cell is clear. Press B. Cover the camera: the arm must stop.
+
+## 11. The first block
+
+A light block only. A stall is not noticed, so the jaws can open above the table. Put the block at
+place 1, jaws open, and watch one whole round at `SPEED` 20. Never press the reset button of the board
+with a block in the jaws. You may repeat the stop tests 1 to 5 with the block, one by one, but not test 6.
 
 ## When it does not work
 
@@ -264,26 +329,30 @@ stay exactly where it was, jaws as they were.
 | A sentence about a point out of reach, or a limit | A number in `arm.conf` does not fit the arm. Fix the number. Check `SB_LINKS`, `POINTS`, `PICK`, `CARRY`. |
 | Start refused, naming `arm.conf` or a number | Put the file in `/data/surgbot/` and fill in every number (step 6). |
 | `board pose unknown` | Step 4. |
+| `park` says the board already has a pose | Adapter out, arm on its support, press the reset button on the board, `resume`, then `park` (step 4). |
 | `park` fails | Do not plug in the adapter. Check the stop switch, `resume`, and the link. Try again. |
+| The arm does not move after B, and the log says it cannot take the way | Park the arm (step 4), then press B again. |
+| Servos twitch, or the arm sinks, when all four are powered | Pull the plug. The adapter is too weak. Use a 5 V 3 to 4 A one. |
 | `outside joint or grip limits` | The pose of the board does not fit `SB_LIMITS`. Check `Q90`, `INVERT`, `SB_LIMITS`. |
 | `board link  no status frame yet` | Is `com_bridge.py` running? Is the VM started with `ARM_SERIAL=tcp:...`? Is the COM port free? |
 | B does nothing | `cat /dev/surgarm`. Read `hold`. People inside: sign them out. Stop switch open: close it. Wait one second with the stick centred, then press. |
 | A joint moves the wrong way | Pull the plug. Flip its bit in `INVERT` (1 base, 2 shoulder, 4 elbow). Check `Q90`. |
 | The arm goes to the wrong place | Pull the plug. `SB_LINKS`, `Q90` or `POINTS` is wrong. Measure again. |
 | A servo hums or the arm presses on something | Pull the plug. If it presses on the table, raise `PICK`. Otherwise narrow `SB_LIMITS`. |
-| The gripper does not hold the block | Change the second number of `GRIP`. |
+| The gripper does not hold the block | Make the second number of `GRIP` 3 degrees further from the first. Run again. |
 | It stops by itself and will not go on | Normal after any stop. Clear the cause, then press B. |
 
-## 10. Cutting power
+## 12. Cutting power
 
 1. First, open the stop switch. The arm keeps its pose.
 2. If it must not stay powered, make sure the arm rests on a support. Hands away from the arm. Then pull the plug of
    the 5 V servo adapter. The arm goes limp and falls onto the support. Do not catch it.
 3. Never pull only the USB cable. The board then sends no signal and the servos may twitch.
-4. After any power cut, park again before the next run (step 4).
+4. After any power cut, or any doubt: adapter out, arm on its support, reset button on the board, then park (step 4).
 
 ## The numbers you measure
 
 The three lengths, the servo angles of the rest pose and the limits (all from `calib`),
 the open and closed angle of the gripper, the two block places, `PICK` and `CARRY`.
+`armconf.py` suggests places and a `CARRY`. `PICK` you measure: it is the grip height of your block.
 Everything else in `arm.conf` is a choice: the speed, and the sign of each joint.
