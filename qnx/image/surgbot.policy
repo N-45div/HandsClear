@@ -18,7 +18,8 @@ type safetymon_t, surgbot;      # safety monitor, starts the controller
 type armctl_t, surgbot;         # the 1 kHz controller
 type telemetry_t, surgbot;      # state to the dashboard, demo commands back
 type aiload_t, surgbot;         # the AI load
-type copilot_t, surgbot;        # a future AI assistant: same rights as aiload
+type cell_t, surgbot;           # keeps the list of who is inside, owns /dev/cell
+type vision_t, surgbot;         # the camera AI's only way in
 type vcpu_spin_t, surgbot;      # keeps virtual CPUs awake (VM targets only)
 
 # Every program: map its own code and libraries, write to the system log.
@@ -31,11 +32,16 @@ allow surgbot self:ability { nonroot prot_exec map_fixed channel_connect:slogger
 # at the client's priority, up to the safety monitor's.
 allow_attach devarm_t /dev/surgarm;
 mount_point 200:201 rw-rw---- /dev/surgarm;
+# The cell keeper's own way in: user 204, write only. devarm accepts one
+# request on it, "this is what holds the arm in the cell", and nothing else.
+allow_attach devarm_t /dev/surgarm-cell;
+mount_point 204:204 -w------- /dev/surgarm-cell;
 allow devarm_t self:ability { nonroot pathspace public_channel priority:0-70 };
 
 # --- who may talk to the arm driver --------------------------------------
-# These three and nobody else. No AI type is in this list.
-allow { safetymon_t armctl_t telemetry_t } self:ability { nonroot channel_connect:devarm_t };
+# These four and nobody else. No AI type is in this list. The cell keeper's
+# user (204) may open /dev/surgarm-cell only.
+allow { safetymon_t armctl_t telemetry_t cell_t } self:ability { nonroot channel_connect:devarm_t };
 
 # --- safety monitor -------------------------------------------------------
 # Its name (name_attach) is where the controller sends its heartbeat. The
@@ -57,29 +63,52 @@ allow armctl_t self:ability { nonroot priority:0-70 mem_lock channel_connect:saf
 # not a rule here, is what lets it signal the controller in the demos.
 allow telemetry_t self:ability { nonroot channel_connect:io_sock_t network/jailroot };
 
+# It passes sign-ins on to the cell keeper, which checks the code.
+allow telemetry_t self:ability { nonroot channel_connect:cell_t };
+
+# --- cell keeper ----------------------------------------------------------
+# /dev/cell: the control group (telemetry) may ask, nobody else but root, who
+# is the supervisor at this machine. /dev/cell-camera: the AI group may write.
+allow_attach cell_t /dev/cell;
+allow_attach cell_t /dev/cell-camera;
+mount_point 204:201 rw-rw---- /dev/cell;
+mount_point 204:203 -w--w---- /dev/cell-camera;
+allow cell_t self:ability { nonroot pathspace public_channel priority:0-70 };
+# The disk, for the record of who is inside. Its directory (/data/cell) belongs
+# to user 204 alone, so no other program of ours can change the record.
+allow cell_t self:ability { nonroot channel_connect:devb_t };
+
+# --- camera AI ------------------------------------------------------------
+# A socket and the cell keeper, where its group (203) may write camera reports
+# and cannot open the list. Not the arm driver: no rule connects the two.
+allow vision_t self:ability { nonroot channel_connect:io_sock_t,cell_t network/jailroot };
+
 # --- AI -------------------------------------------------------------------
 # Nothing but the common rules and locking its memory: no arm driver, no
-# safety monitor, no network, no spawn. The shared memory /surgbot is a POSIX
+# safety monitor, no network, no spawn. The shared memory /surgbot-v4 is a POSIX
 # object: access to it is by user and group (owner 201, group 203), not by type.
-allow { aiload_t copilot_t } self:ability { nonroot mem_lock };
+allow aiload_t self:ability { nonroot mem_lock };
 
 # --- SLM starts, watches and stops the stack ------------------------------
 # It gives each program its type and user (200-203), waits for /dev/surgarm
 # to appear, signals a program to stop it, and gives the shared memory its
 # owner (surgbot-shm.sh).
 allow slm_t self:ability {
-    settypeid:devarm_t,safetymon_t,telemetry_t,aiload_t,vcpu_spin_t
-    spawn_setuid:200-203 spawn_setgid:200-203 xprocess_query:200-203
-    channel_connect:devarm_t signal:9,15 iofunc/chown
+    settypeid:devarm_t,safetymon_t,telemetry_t,aiload_t,vcpu_spin_t,cell_t,vision_t
+    spawn_setuid:200-204 spawn_setgid:200-204 xprocess_query:200-204
+    channel_connect:devarm_t,cell_t signal:9,15 iofunc/chown
 };
 
 # --- the operator (root over SSH) ----------------------------------------
 # May see the SurgBot processes, stop and start them through SLM, kill one
 # (to show that it is restarted), and start a program under a SurgBot type:
 # check.sh needs that to show what each type is granted and refused. The
-# root shell itself may not connect to the arm driver.
+# root shell itself may not connect to the arm driver. It may connect to the
+# cell keeper: "override NAME" is the supervisor's way to clear the list.
 allow user_root_t self:ability {
-    settypeid:devarm_t,safetymon_t,armctl_t,telemetry_t,aiload_t,copilot_t,vcpu_spin_t
-    xprocess_query:200-203 signal:9,15
+    settypeid:devarm_t,safetymon_t,armctl_t,telemetry_t,aiload_t,vcpu_spin_t,cell_t,vision_t
+    xprocess_query:200-204 signal:9,15
+    spawn_setuid:200-204 spawn_setgid:200-204
+    channel_connect:cell_t
 };
 allow user_root_t slm_t:slm { query control };

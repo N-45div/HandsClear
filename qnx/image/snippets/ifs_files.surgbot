@@ -9,6 +9,8 @@
 [perms=555] armctl=local/surgbot/armctl
 [perms=555] telemetry=local/surgbot/telemetry
 [perms=555] aiload=local/surgbot/aiload
+[perms=555] cell=local/surgbot/cell
+[perms=555] vision=local/surgbot/vision
 [perms=555] vcpu_spin=local/surgbot/vcpu_spin
 # The access check and its probe (qnx/image/check.sh, sbprobe.c).
 [perms=555] sbprobe=local/surgbot/sbprobe
@@ -17,9 +19,13 @@
 # Run once by SLM before the stack: create the shared memory object with a
 # fixed owner and mode, so that it does not depend on which process is first.
 # Owner 201 is the control user, group 203 the AI group; nobody else gets in.
+# The record of who is inside has a directory that only the cell keeper can use.
 [perms=555] surgbot-shm.sh = {
 #!/bin/sh
-[ -e /dev/shmem/surgbot ] || : > /dev/shmem/surgbot
-/system/bin/chown 201:203 /dev/shmem/surgbot
-chmod 660 /dev/shmem/surgbot
+[ -e /dev/shmem/surgbot-v4 ] || : > /dev/shmem/surgbot-v4
+/system/bin/chown 201:203 /dev/shmem/surgbot-v4
+chmod 660 /dev/shmem/surgbot-v4
+mkdir -p /data/cell
+/system/bin/chown 204:204 /data/cell
+chmod 700 /data/cell
 }

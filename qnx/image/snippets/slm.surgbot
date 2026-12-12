@@ -4,7 +4,7 @@
        slmctl "stop surgbot"     stop the whole stack
        slmctl "start surgbot"    start it again
      Users: 200 devarm, 201 control (safetymon, armctl, telemetry),
-            202 vcpu_spin, 203 AI.  -->
+            202 vcpu_spin, 203 AI (aiload, vision), 204 cell keeper.  -->
 
   <!-- Run once: owner and mode of the shared memory (not in the module
        below: there is nothing to stop). -->
@@ -40,6 +40,27 @@
     <SLM:repair>restart</SLM:repair>
   </SLM:component>
 
+  <!-- Who is inside the cell. Not a session dependency on the driver: it
+       finds the driver again by itself and must not be stopped with it. -->
+  <SLM:component name="surgbot-cell">
+    <SLM:depend state="stateless">surgbot-devarm</SLM:depend>
+    <SLM:depend>surgbot-shm</SLM:depend>
+    <SLM:command>/proc/boot/cell</SLM:command>
+    <SLM:args>-f /data/cell/roster</SLM:args>
+    <SLM:waitfor wait="pathname">/dev/cell</SLM:waitfor>
+    <SLM:type>cell_t</SLM:type><SLM:user>204:204</SLM:user>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+
+  <!-- The camera AI's only way in. -->
+  <SLM:component name="surgbot-vision">
+    <SLM:depend state="stateless">surgbot-cell</SLM:depend>
+    <SLM:depend state="stateless">network-init</SLM:depend>
+    <SLM:command>/proc/boot/vision</SLM:command>
+    <SLM:type>vision_t</SLM:type><SLM:user>203:203</SLM:user>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+
   <SLM:component name="surgbot-telemetry">
     <SLM:depend>surgbot-devarm</SLM:depend>
     <SLM:depend>surgbot-shm</SLM:depend>
@@ -70,6 +91,8 @@
   <SLM:module name="surgbot">
     <SLM:member>surgbot-devarm</SLM:member>
     <SLM:member>surgbot-safetymon</SLM:member>
+    <SLM:member>surgbot-cell</SLM:member>
+    <SLM:member>surgbot-vision</SLM:member>
     <SLM:member>surgbot-telemetry</SLM:member>
     <SLM:member>surgbot-aiload</SLM:member>
     <SLM:member>surgbot-vcpu-spin</SLM:member>

@@ -1,6 +1,6 @@
 # SurgBot on a secure QNX image
 
-SurgBot is a hackathon demonstrator, not a medical device. This page says what
+SurgBot is a hackathon demonstrator, not a safety-rated system. This page says what
 the operating system enforces on the secure image, what only our own code
 enforces, and what nothing enforces. Every statement in the first section is a
 line of `qnx/image/check.sh`, run on the image.
@@ -24,11 +24,13 @@ differences:
 
 | Program | Type | User | The policy gives it |
 |---|---|---|---|
-| devarm | `devarm_t` | 200 | the path `/dev/surgarm`, with owner and mode set by the policy |
+| devarm | `devarm_t` | 200 | the paths `/dev/surgarm` and `/dev/surgarm-cell`, with owner and mode set by the policy |
+| cell | `cell_t` | 204 | the paths `/dev/cell` and `/dev/cell-camera`, `/dev/surgarm-cell`, the disk for the record of who is inside |
+| vision (the camera AI) | `vision_t` | 203 | UDP sockets, writing reports to `/dev/cell-camera` |
 | safetymon | `safetymon_t` | 201 | the arm driver, its name `surgbot_safety`, priority up to 70, starting the controller |
 | armctl | `armctl_t` | 201 | the arm driver, the monitor's name, priority up to 70 |
-| telemetry | `telemetry_t` | 201 | the arm driver (to stop the arm), UDP sockets |
-| aiload, future copilot | `aiload_t`, `copilot_t` | 203 | the system log, locking its memory (the shared memory is by POSIX group, not by type) |
+| telemetry | `telemetry_t` | 201 | the arm driver (to stop the arm), `/dev/cell` (to pass sign-ins on), UDP sockets |
+| aiload | `aiload_t` | 203 | the system log, locking its memory (the shared memory is by POSIX group, not by type) |
 | vcpu_spin | `vcpu_spin_t` | 202 | the system log |
 
 The policy is two files in `qnx/image`: `surgbot.policy`, written by hand, for
@@ -42,27 +44,38 @@ Seen in `check.sh`: every line is the same probe program run **as root** under
 one type. Under the types of the first group it is granted, so a refusal comes
 from the type and not from the probe or from a file permission.
 
-- Only `safetymon_t`, `armctl_t` and `telemetry_t` can open `/dev/surgarm`.
-  A root process of an AI type is refused, for reading and for writing. So is
+- Only `safetymon_t`, `armctl_t`, `telemetry_t` and `cell_t` can connect to the
+  driver, and the cell keeper, as its own user, only to `/dev/surgarm-cell`. A root process of an AI type is refused, for reading and for writing. So is
   the root login shell.
 - Only `devarm_t` can put itself on `/dev/surgarm`; it is refused another path
   (`/dev/surgarm2`).
-- A root process of an AI type cannot open a network socket, start another
-  program, take a priority above 63, or connect to the safety monitor.
+- A root process of an AI type cannot start another program or take a priority
+  above 63. `aiload_t` cannot open a network socket either; `vision_t` can, that
+  is how the camera reports arrive.
+- The camera AI can write to `/dev/cell-camera` and cannot open `/dev/cell`, the
+  list of people. The first part of that is its type, the second part is its
+  user (203): type `vision_t` running as root could open the list. The policy
+  gives it no way to become root.
+- Nobody but the cell keeper's user opens `/dev/surgarm-cell`, so neither the
+  controller nor telemetry can say that the cell is clear.
 - The real stack runs under these rules: each program has the type and user of
-  the table, armctl is the connected controller, and the monitor has released
-  the arm.
+  the table, and the driver hears the controller, the monitor and the cell keeper.
 
 ## Enforced only by our code
 
 - The rules inside devarm: one controller at a time, the safety lease, the
   freeze when a controller disconnects, read-only against read-write opens.
+- What a camera report means: that "clear" only takes away the camera's own veto,
+  and that "hand" puts an unknown person on the list (`qnx/common/roster.c`).
+- Who may sign out, the codes, and that "unknown" leaves only by an override from
+  root on this machine (`qnx/cell/cell.c`). Codes travel over the local network
+  as plain text.
 - The safety monitor: heartbeat, deadline count, hold and restart of armctl.
 - The priorities the programs choose for themselves (see the next section).
 
 ## Not covered
 
-- **The shared memory `/surgbot`.** One object that the control user and the
+- **The shared memory `/surgbot-v4`.** One object that the control user and the
   AI group can both write. An AI process can change what the controller and
   telemetry read there (filter, scale, the demo flags, the controller's process
   id that telemetry signals). The fix is in the C code: a part the AI can only
@@ -73,12 +86,9 @@ from the type and not from the probe or from a file permission.
   and holds the arm when the controller is late. Closing it means lowering the
   system's limit for unprivileged priorities (a `procnto` option) and learning
   the base policy again; not done.
-- **A refused connection to the monitor still disturbs it.** safetymon takes
-  the end of any connection, including an attempt the policy refused, for a
-  controller that died, and holds the arm for a moment (`check.sh -n` shows it).
-  The effect is a stop, never a motion, but an AI process could repeat it.
 - **The operator is trusted.** Root over SSH may start a program under any
-  SurgBot type (that is how `check.sh` works) and stop the stack. SLM is
+  SurgBot type (that is how `check.sh` works), stop the stack, and take people
+  off the list. SLM is
   trusted too. A product would have no such login.
 - **The boot chain.** Nothing verifies the image before it runs.
 - **Real hardware.** The image was tested with the simulated arm only. The
@@ -100,6 +110,9 @@ ssh root@ADDRESS /proc/boot/surgbot-check.sh                # ok/FAIL per access
 ssh root@ADDRESS 'slay -s KILL -Q safetymon; sleep 4; pidin -f an_W | grep -E "safetymon|armctl"'
 ssh root@ADDRESS 'slmctl "stop surgbot"; sleep 3; slmctl "start surgbot"'
 ```
+
+`host/tests/pull_plug.sh` signs somebody in, kills the virtual machine three
+times and checks that they are still on the list after every boot.
 
 `SECURE=1 SECPOL=open host/scripts/vm-create.sh` builds the same image in the
 SDP's learning mode. Nothing is enforced there, and `check.sh` fails on every

@@ -41,7 +41,7 @@ if [ "${SECURE:-0}" = 1 ]; then
     # (qnx/image/snippets/ifs_files.surgbot takes them from local/surgbot).
     make -C "$REPO/qnx" ARCH=x86_64
     mkdir -p local/surgbot
-    for p in devarm safetymon armctl telemetry aiload vcpu_spin; do
+    for p in devarm safetymon armctl cell vision telemetry aiload vcpu_spin; do
         cp "$REPO/qnx/build/x86_64/$p" local/surgbot/
     done
     qcc -Vgcc_ntox86_64 -O2 -Wall -Wextra -std=gnu11 -o local/surgbot/sbprobe \

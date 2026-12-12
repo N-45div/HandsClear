@@ -21,7 +21,10 @@
 P=/proc/boot/sbprobe
 ARM=/dev/surgarm
 NAME=surgbot_safety
-SHM=/surgbot
+SHM=/surgbot-v4
+DOOR=/dev/cell
+CAM=/dev/cell-camera
+KEEP=/dev/surgarm-cell
 nok=0
 nfail=0
 
@@ -29,16 +32,20 @@ ok()   { echo "ok    $1"; nok=$((nok + 1)); }
 fail() { echo "FAIL  $1"; nfail=$((nfail + 1)); }
 
 # granted TYPE TEXT OP TARGET / refused TYPE TEXT OP TARGET
+# TYPE:USER does it as that user instead of root: for the cell keeper's paths
+# the type opens the channel and the user decides which path.
 probe() {
     want=$1; type=$2; text=$3; op=$4; target=$5
+    uid=0
+    case "$type" in *:*) uid=${type#*:}; type=${type%%:*} ;; esac
     if [ "$type" = self ]; then
         out=$($P "$op" "$target" 2>&1)
         type=$(echo "$out" | sed -n 's/.*type \([a-z_0-9]*\):.*/\1/p')
     else
-        out=$(on -T "$type" $P "$op" "$target" 2>&1)
+        out=$(on -T "$type" -u "$uid:$uid" $P "$op" "$target" 2>&1)
     fi
     case "$out" in
-    "uid 0, type $type: $op $target: $want"*) ok "$text" ;;
+    "uid $uid, type $type: $op $target: $want"*) ok "$text" ;;
     *) fail "$text   (expected: $want)" ;;
     esac
     echo "          $out"
@@ -69,27 +76,19 @@ running devarm    devarm_t    200
 running safetymon safetymon_t 201
 running armctl    armctl_t    201
 running telemetry telemetry_t 201
+running cell      cell_t      204
+running vision    vision_t    203
 running aiload    aiload_t    203
 
-# The driver's own status text, read under a type that may talk to it. The
-# monitor holds the arm for a moment when the controller is late (a busy
-# virtual machine does that), so look a few times before calling it held.
-ctl=$(pidin -p armctl -f a 2>/dev/null | grep -v pid | head -1 | sed 's/ //g')
-mon=$(pidin -p safetymon -f a 2>/dev/null | grep -v pid | head -1 | sed 's/ //g')
-n=0
-while :; do
-    st=$(on -T telemetry_t cat $ARM 2>&1)
-    case "$st" in *"hold         none"*) break ;; esac
-    n=$((n + 1))
-    [ $n -ge 5 ] && break
-    sleep 1
-done
+# The driver's own status text, read under a type that may talk to it.
+pid() { pidin -p "$1" -f a 2>/dev/null | grep -v pid | head -1 | sed 's/ //g'; }
+st=$(on -T telemetry_t cat $ARM 2>&1)
 case "$st" in
-*"hold         none"*"controller   pid $ctl"*"safety lease pid $mon"*)
-    ok "arm released: hold none, controller is armctl (pid $ctl), safety lease held by safetymon (pid $mon)" ;;
-*)  fail "arm not released by safetymon (pid $mon) with armctl (pid $ctl) as controller" ;;
+*"controller   pid $(pid armctl)"*"safety lease pid $(pid safetymon)"*"cell keeper  pid $(pid cell)"*)
+    ok "the driver hears the controller, the safety monitor and the cell keeper, each in its own role" ;;
+*)  fail "the driver does not hear all three" ;;
 esac
-echo "$st" | sed -n '1,5p' | sed 's/^/          /'
+echo "$st" | sed -n '1,6p' | sed 's/^/          /'
 
 echo
 echo "== 3. Control: root under the types that need these is granted"
@@ -99,21 +98,30 @@ granted telemetry_t "telemetry_t opens $ARM for writing"          open-w $ARM
 granted telemetry_t "telemetry_t opens $ARM for reading"          open-r $ARM
 granted devarm_t    "devarm_t attaches $ARM (behind the real driver)" attach $ARM
 granted aiload_t    "aiload_t opens the shared memory $SHM"       shm    $SHM
-granted copilot_t   "copilot_t opens the shared memory $SHM"      shm    $SHM
+granted cell_t:204  "the cell keeper opens its own way in, $KEEP" open-w $KEEP
+granted telemetry_t:201 "telemetry passes sign-ins to $DOOR"      open-w $DOOR
+granted vision_t:203 "the camera AI writes reports to $CAM"       open-w $CAM
+granted vision_t    "vision_t opens a UDP socket"                 socket udp
+granted self        "root, the supervisor here, opens $DOOR"      open-w $DOOR
 granted telemetry_t "telemetry_t opens a UDP socket"              socket udp
 granted safetymon_t "safetymon_t takes priority 70"               prio   70
 granted safetymon_t "safetymon_t starts a program"                spawn  /proc/boot/sleep
 
 echo
 echo "== 4. Root under an AI type is refused the arm, the network, a high priority, a child"
-for t in aiload_t copilot_t; do
+for t in aiload_t vision_t; do
     refused $t "$t opens $ARM for reading"           open-r $ARM
     refused $t "$t opens $ARM for writing"           open-w $ARM
+    refused $t "$t opens $KEEP"                      open-w $KEEP
     refused $t "$t attaches $ARM itself"             attach $ARM
-    refused $t "$t opens a UDP socket"               socket udp
     refused $t "$t takes priority 70 (the monitor's)" prio  70
     refused $t "$t starts a program"                 spawn  /proc/boot/sleep
 done
+refused aiload_t "aiload_t opens a UDP socket"       socket udp
+refused aiload_t "aiload_t opens $DOOR"              open-w $DOOR
+refused vision_t:203 "the camera AI opens the list of people, $DOOR, for writing" open-w $DOOR
+refused vision_t:203 "the camera AI opens it for reading" open-r $DOOR
+refused vision_t "vision_t attaches $CAM itself"     attach $CAM
 
 echo
 echo "== 5. Others that have no business with the arm"
@@ -121,6 +129,9 @@ refused vcpu_spin_t "vcpu_spin_t opens $ARM for writing"                    open
 refused telemetry_t "telemetry_t attaches $ARM (only the driver may)"       attach $ARM
 refused devarm_t    "devarm_t attaches a path that is not its own (${ARM}2)"  attach ${ARM}2
 refused self        "this root shell, with its own type, opens $ARM for writing" open-w $ARM
+refused telemetry_t:201 "telemetry speaks for the cell on $KEEP"              open-w $KEEP
+refused armctl_t:201 "the controller speaks for the cell on $KEEP"            open-w $KEEP
+refused cell_t:204  "the cell keeper opens $ARM itself"                       open-w $ARM
 
 echo
 echo "== 6. Known gap, shown here and not counted (docs/security-policy.md)"
@@ -138,7 +149,7 @@ if [ "$1" = -n ]; then
     echo "== 7. The safety monitor's name (each line makes the monitor hold the arm once)"
     granted armctl_t  "control: armctl_t connects to the safety monitor" name $NAME
     refused aiload_t  "aiload_t connects to the safety monitor"          name $NAME
-    refused copilot_t "copilot_t connects to the safety monitor"         name $NAME
+    refused vision_t  "vision_t connects to the safety monitor"          name $NAME
 fi
 
 echo

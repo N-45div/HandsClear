@@ -429,6 +429,15 @@ static int io_close_ocb(resmgr_context_t *ctp, void *reserved, iofunc_ocb_t *ocb
     return iofunc_close_ocb_default(ctp, reserved, ocb);
 }
 
+/* Said where a person and where SLM's starter can find it. */
+static int fatal(const char *what)
+{
+    int e = errno;
+    fprintf(stderr, "cell: %s: %s\n", what, strerror(e));
+    sb_log(SLOG2_ERROR, "cannot start: %s: %s", what, strerror(e));
+    return 1;
+}
+
 static int attach(dispatch_t *dpp, const char *path, iofunc_attr_t *attr, mode_t mode,
                   const resmgr_connect_funcs_t *cf, const resmgr_io_funcs_t *iof)
 {
@@ -445,7 +454,7 @@ static int attach(dispatch_t *dpp, const char *path, iofunc_attr_t *attr, mode_t
         id = resmgr_attach(dpp, &ra, path, _FTYPE_ANY, 0, cf, iof, attr);
     }
     if (id == -1) {
-        fprintf(stderr, "cell: attach %s: %s\n", path, strerror(errno));
+        fatal(path);
     }
     return id;
 }
@@ -474,8 +483,7 @@ int main(int argc, char **argv)
 
     dispatch_t *dpp = dispatch_create_channel(-1, DISPATCH_FLAG_NOLOCK);
     if (dpp == NULL) {
-        perror("cell: dispatch_create_channel");
-        return 1;
+        return fatal("dispatch_create_channel");
     }
     static resmgr_connect_funcs_t cf;
     static resmgr_io_funcs_t iof;
@@ -488,22 +496,20 @@ int main(int argc, char **argv)
 
     /* One cell keeper: a second one would be refused by the driver anyway. */
     if (access(SB_CELL_PATH, F_OK) == 0) {
-        fprintf(stderr, "cell: %s exists already\n", SB_CELL_PATH);
-        return 1;
+        errno = EEXIST;
+        return fatal(SB_CELL_PATH);
     }
     if (attach(dpp, SB_CELL_PATH, &door_attr, 0664, &cf, &iof) == -1 ||
         attach(dpp, SB_CELL_CAM_PATH, &cam_attr, 0220, &cf, &iof) == -1) {
         return 1;
     }
     if (run_as != NULL && set_ids_from_arg(run_as) != EOK) {
-        fprintf(stderr, "cell: -U %s: %s\n", run_as, strerror(errno));
-        return 1;
+        return fatal(run_as);
     }
 
     /* Better no keeper than one that cannot write people down. */
     if (save(&c.roster) != 0) {
-        fprintf(stderr, "cell: cannot write %s: %s\n", c.file, strerror(errno));
-        return 1;
+        return fatal(c.file);
     }
     shm_unlink(UNSAVED);
 
@@ -515,17 +521,15 @@ int main(int argc, char **argv)
     struct itimerspec its = { { 0, TICK_NS }, { 0, TICK_NS } };
     if (code == -1 || coid == -1 || timer_create(CLOCK_MONOTONIC, &ev, &tid) == -1 ||
         timer_settime(tid, 0, &its, NULL) == -1) {
-        perror("cell: timer");
-        return 1;
+        return fatal("timer");
     }
     if (sb_set_prio(SCHED_FIFO, SB_PRIO_CELL) != 0) {
-        return 1;
+        return fatal("priority");
     }
 
     dispatch_context_t *ctp = dispatch_context_alloc(dpp);
     if (ctp == NULL) {
-        perror("cell: dispatch_context_alloc");
-        return 1;
+        return fatal("dispatch_context_alloc");
     }
     sb_log(SLOG2_INFO, "%s ready, record %s, camera %s", SB_CELL_PATH, c.file,
            c.camera ? "required" : "not fitted");
