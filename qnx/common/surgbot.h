@@ -100,6 +100,7 @@ typedef struct {
     uint32_t    starts;        /* accepted start presses */
     uint32_t    refused;       /* start presses refused */
     uint32_t    refused_hold;  /* what was holding the arm at the last one */
+    uint32_t    start_no;      /* the number a start press must carry; 0 = not ready for start */
 } sb_arm_state_t;
 
 typedef union {

@@ -157,7 +157,9 @@ $("estop").onclick = () => send("estop");
 // Only the simulated arm is reset and started from here. The real one has its own
 // buttons. Reset and start are two presses, as there.
 $("reset").onclick = () => send("resume");
-$("start").onclick = () => { if (last && last.ctl.backend === 0) send("rearm"); };
+// A press carries the number the arm showed with its last state: the arm takes it only while that
+// state is still the one it is in, so a press cannot wait around and start it later.
+$("start").onclick = () => { if (last && last.ctl.backend === 0) send("rearm" + (last.ctl.start && last.ctl.start[3] ? " " + last.ctl.start[3] : "")); };
 document.addEventListener("keydown", e => { if (e.code === "Space" && e.target === document.body) { e.preventDefault(); send("estop"); } });
 
 const cap = n => n === "unknown" ? "Somebody" : n[0].toUpperCase() + n.slice(1);

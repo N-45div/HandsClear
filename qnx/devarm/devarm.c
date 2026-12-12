@@ -9,7 +9,8 @@
  *   DCMD_SB_ALIVE     monitor check-in, returns current hold reasons
  *   DCMD_SB_CELL      the cell keeper says what holds the arm: people, camera
  *                     (only on its own path, /dev/surgarm-cell)
- * write() accepts "stop" or, for the simulator, "rearm"
+ * write() accepts "stop" or, for the simulator, "rearm NUMBER" (the number is in the
+ * state, and is new whenever the holds change; the controller itself may not)
  * and read() returns the state as text, so on the target
  *   cat /dev/surgarm
  * shows what the arm is doing with no special tool.
@@ -88,6 +89,9 @@ static struct {
     pid_t       cell_pid;
     uint64_t    cell_ns;     /* when it last spoke */
     uint32_t    starts, refused, refused_hold;
+    /* A start press is good for one state of the holds only: the number is
+     * new whenever they change and after every stop (see start_refresh). */
+    uint32_t    start_no, start_seen, stop_seq, start_stops, start_ctr;
     sb_shm_t   *sim;
     uint32_t    rng;
     float       tremor_mm;   /* synthetic tremor added to the hand (-T) */
@@ -284,6 +288,29 @@ static void ser_send(const char *body)
     }
 }
 
+/* The number a start press must carry. It is new whenever the holds are not
+ * what they were when it was made, and after every stop, so a press that was
+ * refused, delayed or repeated can never start the arm later. Not secret: the
+ * screen sends back what it was shown. */
+static void start_refresh(void)
+{
+    uint32_t h = g.hold | g.board_hold;
+    if (g.start_no == 0 || h != g.start_seen || g.stop_seq != g.start_stops) {
+        uint64_t x = sb_now_ns() ^ ((uint64_t)++g.start_ctr * 0x9e3779b97f4a7c15ull);
+        x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33;
+        g.start_no = (uint32_t)x ? (uint32_t)x : 1u;
+        g.start_seen = h;
+        g.start_stops = g.stop_seq;
+    }
+}
+
+/* The number to show: only while the arm waits for nothing but start. */
+static uint32_t start_number(void)
+{
+    start_refresh();
+    return (g.hold | g.board_hold) == SB_HOLD_REARM ? g.start_no : 0;
+}
+
 static void hold_arm(uint32_t mask)
 {
     if (!mask) {
@@ -295,6 +322,7 @@ static void hold_arm(uint32_t mask)
         return;      /* repeating a hold must not flood the line or the gesture */
     }
     g.hold |= mask;
+    start_refresh();
     g.cmd = g.meas;
     if (g.backend == SB_BACKEND_SERIAL) {
         ser_send("H");
@@ -580,6 +608,7 @@ static void ser_transmit(uint64_t now)
 
 static void advance(uint64_t now, const sb_joints_t *cmd)
 {
+    start_refresh();
     if (g.backend == SB_BACKEND_SERIAL) {
         /* No J can slip past the reader's H, even for a one-frame fault. */
         pthread_mutex_lock(&ser.mu);
@@ -626,6 +655,7 @@ static void fill_state(sb_arm_state_t *st)
     st->starts = g.starts;
     st->refused = g.refused;
     st->refused_hold = g.refused_hold;
+    st->start_no = start_number();
 }
 
 static int check_mask(uint32_t mask, int release)
@@ -782,6 +812,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
             advance(now, NULL);
             ser.flush = 1;       /* discard presses queued before sign-out */
             g.hold = (g.hold & ~SB_HOLD_CELL) | want;
+            start_refresh();
             sb_log_rt(SLOG2_INFO, "cell holds 0x%x -> 0x%x", before, want);
         }
         break;
@@ -815,6 +846,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
             advance(now, NULL);
             if (mask & g.hold) ser.flush = 1;
             g.hold &= ~mask;
+            start_refresh();
             sb_lease_release(&g.lease, ocb, ctp->info.pid, mask & SB_HOLD_SAFETY);
         }
         if (before != g.hold) {
@@ -878,6 +910,13 @@ static void status_format(void)
         PUT("cell keeper  pid %d (who is inside: cat " SB_CELL_PATH ")\n", g.cell_pid);
     } else {
         PUT("cell keeper  none\n");
+    }
+    if (g.backend == SB_BACKEND_SIM) {
+        uint32_t no = start_number();
+        PUT("start number %s", no ? "" : "none (the arm is not ready for start)\n");
+        if (no) {
+            PUT("%08x  (write \"rearm %08x\" to start)\n", no, no);
+        }
     }
     PUT("start button %u accepted, %u refused%s%s\n", g.starts, g.refused,
         g.refused_hold & SB_HOLD_PEOPLE ? ", last time: somebody inside" : "",
@@ -959,7 +998,7 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, iofunc_ocb_t *ocb)
     if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE || ocb->attr == &cell_attr) {
         return ENOSYS;
     }
-    char buf[6];
+    char buf[16];       /* "rearm 0123abcd\n" */
     size_t n = _IO_WRITE_GET_NBYTES(msg);
     if (n < 4 || n > sizeof(buf) ||
         resmgr_msgread(ctp, buf, n, sizeof(msg->i)) != (ssize_t)n) {
@@ -967,21 +1006,46 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, iofunc_ocb_t *ocb)
     }
     size_t len = n - (buf[n - 1] == '\n');
     if (len == 4 && !memcmp(buf, "stop", 4)) {
+        g.stop_seq++;
         hold_arm(SB_HOLD_ESTOP);
+        start_refresh();
         sb_log_rt(SLOG2_WARNING, "stop: ESTOP + REARM (pid %d)", ctp->info.pid);
-    } else if (len == 5 && !memcmp(buf, "rearm", 5)) {
+    } else if (len >= 5 && !memcmp(buf, "rearm", 5) && (len == 5 || (len == 14 && buf[5] == ' '))) {
         if (g.backend != SB_BACKEND_SIM) {
             return EPERM;
         }
+        /* The job that moves the arm cannot press its start button. */
+        if (g.lease.ctl && ctp->info.pid == g.lease.ctl_pid) {
+            sb_log_rt(SLOG2_WARNING, "START REFUSED: from the controller itself (pid %d)",
+                      (int)ctp->info.pid);
+            return EPERM;
+        }
+        uint32_t given = 0;
+        int numbered = len == 14;
+        for (int i = 6; numbered && i < 14; i++) {
+            int d = buf[i] >= '0' && buf[i] <= '9' ? buf[i] - '0' :
+                    buf[i] >= 'a' && buf[i] <= 'f' ? buf[i] - 'a' + 10 : -1;
+            if (d < 0) {
+                return EINVAL;
+            }
+            given = given << 4 | (uint32_t)d;
+        }
         uint64_t now = sb_now_ns();
         check_monitor(now);
+        start_refresh();
         if (!g.lease.ctl || (g.hold & ~SB_HOLD_REARM)) {
+            start_refused(g.hold);
+            return EBUSY;
+        }
+        if (!numbered || given != g.start_no) {
+            /* A press for another state of the arm, or none: it counts as refused. */
             start_refused(g.hold);
             return EBUSY;
         }
         sim_advance(now);
         g.starts += (g.hold & SB_HOLD_REARM) != 0;
         g.hold &= ~SB_HOLD_REARM;
+        start_refresh();
         sb_log_rt(SLOG2_INFO, "sim re-armed (pid %d)", ctp->info.pid);
     } else {
         return EINVAL;
