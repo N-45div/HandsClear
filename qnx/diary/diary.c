@@ -216,15 +216,25 @@ static void poll_sources(void)
     }
 
     /* In the order they happened. The same millisecond: the keeper's first. */
-    size_t i = 0, k = 0;
+    static const sb_event_t *order[2 * PENDING_MAX];
+    size_t i = 0, k = 0, n = 0;
     while (i < np[0] || k < np[1]) {
-        const sb_event_t *e;
         if (k >= np[1] || (i < np[0] && pend[0][i].ms < pend[1][k].ms)) {
-            e = &pend[0][i++];
+            order[n++] = &pend[0][i++];
         } else {
-            e = &pend[1][k++];
+            order[n++] = &pend[1][k++];
         }
-        sb_hist_event(&d.h, d.boot, e);
+    }
+    /* The file holds the last SB_HIST_MAX entries. Of a burst bigger than that, the
+     * first ones would be pushed out at once, and the note that some events
+     * were missed with them. Those only change who is on the list. */
+    size_t keep = n > SB_HIST_MAX - 4 ? n - (SB_HIST_MAX - 4) : 0;
+    for (size_t j = 0; j < n; j++) {
+        if (j < keep && order[j]->kind != SB_EV_GAP) {
+            sb_mirror_apply(&d.h, order[j]);
+        } else {
+            sb_hist_event(&d.h, d.boot, order[j]);
+        }
         d.dirty = 1;
     }
 }
@@ -235,7 +245,7 @@ static iofunc_attr_t hist_attr;
 
 static void format(void)
 {
-    d.text_len = sb_hist_text(&d.h, now_ms(), d.saved, d.text, sizeof(d.text));
+    d.text_len = sb_hist_text(&d.h, now_ms(), !d.saved ? 0 : d.dirty ? 2 : 1, d.text, sizeof(d.text));
 }
 
 static int io_read(resmgr_context_t *ctp, io_read_t *msg, iofunc_ocb_t *ocb)

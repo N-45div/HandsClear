@@ -133,7 +133,7 @@ uint32_t sb_hist_add(sb_hist_file_t *h, uint32_t boot, uint64_t ms, uint32_t kin
     return e->n;
 }
 
-size_t sb_hist_text(const sb_hist_file_t *h, uint64_t now_ms, int saved, char *out, size_t cap)
+size_t sb_hist_text(const sb_hist_file_t *h, uint64_t now_ms, int state, char *out, size_t cap)
 {
     size_t n = 0;
 #define PUT(...) do { \
@@ -143,7 +143,7 @@ size_t sb_hist_text(const sb_hist_file_t *h, uint64_t now_ms, int saved, char *o
     if (cap == 0) {
         return 0;
     }
-    PUT("history  %s\n", saved ? "saved" : "NOT SAVED, trying again");
+    PUT("history  %s\n", state == 1 ? "saved" : state == 2 ? "saving" : "NOT SAVED, trying again");
     PUT("now      %llu boot %u\n", (unsigned long long)now_ms, h->boot);
     for (uint32_t i = 0; i < h->count; i++) {
         const sb_hist_entry_t *e = &h->e[i];

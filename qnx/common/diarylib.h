@@ -149,8 +149,9 @@ uint32_t sb_hist_add(sb_hist_file_t *h, uint32_t boot, uint64_t ms, uint32_t kin
 
 /* What /dev/history says: the state, then the last SB_HIST_MAX entries, oldest
  * first, one line each:  N BOOT MS BAD KIND HOLD TEXT   (hold in hex)
- * saved: 0 = what is shown is not all on the disk. */
-size_t sb_hist_text(const sb_hist_file_t *h, uint64_t now_ms, int saved, char *out, size_t cap);
+ * state: 1 = all of it is on the disk, 2 = being written, 0 = it could not be
+ * written and is tried again. */
+size_t sb_hist_text(const sb_hist_file_t *h, uint64_t now_ms, int state, char *out, size_t cap);
 
 /* A reply from the source `src` (0 the driver, 1 the keeper) arrived. Moves the
  * saved position on, and puts what is to be written down into out[], oldest

@@ -182,6 +182,8 @@ int main(void)
     check(strstr(text, "entry 11\n") < strstr(text, "newer\n"), "oldest first");
     sb_hist_text(&hf[1], 9000, 0, text, sizeof(text));
     check(!strncmp(text, "history  NOT SAVED", 18), "when it is not on the disk it says so");
+    sb_hist_text(&hf[1], 9000, 2, text, sizeof(text));
+    check(!strncmp(text, "history  saving\n", 16), "and while it is being written, that");
     len = sb_hist_text(&hf[1], 9000, 1, text, 100);
     check(len < 100, "a small buffer is not overrun");
 

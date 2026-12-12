@@ -3,7 +3,7 @@
 # safetymon goes first so it does not restart the controller.
 # The cell keeper goes after the driver, so the last word is never "clear".
 # /data/surgbot/roster stays: stopping the programs lets nobody out.
-for p in safetymon armctl telemetry vision aiload devarm cell vcpu_spin; do
+for p in safetymon armctl telemetry vision aiload devarm cell diary vcpu_spin; do
     slay -Q -f -s SIGKILL "$p" 2>/dev/null
     i=0
     while [ -n "$(slay -p -f "$p" 2>/dev/null)" ]; do
@@ -16,3 +16,5 @@ for p in safetymon armctl telemetry vision aiload devarm cell vcpu_spin; do
     done
 done
 rm -f /dev/shmem/surgbot-v4
+# A stopped stack is a restart for the diary: what came before is "before the restart".
+rm -f /dev/shmem/surgbot-diary-boot

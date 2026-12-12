@@ -9,6 +9,8 @@
 #   SAFETY_ARGS  safetymon options. Default "-w 10000 -m 12": 10 ms hang
 #              watchdog (the VM host can stall a few ms) and at most 12 missed
 #              deadlines in any 128 ms. On real hardware use "-w 3000 -m 12".
+#   DIARY_ARGS  options of the action diary ("-d dir -B name": where it writes, and
+#              the name that tells a restart of the machine from one of the program)
 #   VCPU_SPIN  1 = keep virtual CPUs awake (QEMU/VM targets only, see
 #              vcpuspin/vcpu_spin.c). Set 0 on real hardware. Default 1.
 
@@ -61,6 +63,8 @@ if [ ! -e /dev/surgarm ]; then
 fi
 
 nohup $B/cell $CELL_ARGS > $L/cell.log 2>&1 &
+# The action diary only watches and writes things down: nothing waits for it.
+nohup $B/diary $DIARY_ARGS > $L/diary.log 2>&1 &
 # A user and group of its own: it can write camera reports and nothing else.
 nohup $B/vision -U 205:205 > $L/vision.log 2>&1 &
 nohup $B/telemetry -H $HOST_IP $TELEMETRY_ARGS > $L/telemetry.log 2>&1 &
@@ -69,5 +73,5 @@ nohup $B/safetymon $SAFETY_ARGS -- $B/armctl $ARMCTL_ARGS > $L/safetymon.log 2>&
 
 sleep 1
 echo "SurgBot started:"
-pidin -f an | grep -E "devarm|armctl|safetymon|cell|vision|telemetry|aiload|vcpu_spin"
+pidin -f an | grep -E "devarm|armctl|safetymon|cell|vision|telemetry|aiload|vcpu_spin|diary"
 cat /dev/cell
