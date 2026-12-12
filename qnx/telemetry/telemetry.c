@@ -98,7 +98,10 @@ static int arm_request(int dcmd, void *data, size_t len)
 static struct {
     pthread_mutex_t mu;
     char     ask[16][64];       /* requests waiting, oldest first */
+    char     askid[16][9];      /* the sender's own mark for each, or "" */
     int      asks;
+    struct { char id[9]; int err; } ack[8];     /* what the keeper answered, newest last */
+    int      acks;
     char     text[640];         /* what /dev/cell said last */
     size_t   len;
     uint64_t at_ns;
@@ -109,26 +112,42 @@ static void *cell_thread(void *arg)
     (void)arg;
     sb_thread_name("cell-client");
     for (;;) {
-        char ask[64] = "", text[sizeof(cell.text)];
+        char ask[64] = "", id[9] = "", text[sizeof(cell.text)];
         pthread_mutex_lock(&cell.mu);
         if (cell.asks) {
             memcpy(ask, cell.ask[0], sizeof(ask));
+            memcpy(id, cell.askid[0], sizeof(id));
             memmove(cell.ask[0], cell.ask[1], sizeof(cell.ask) - sizeof(cell.ask[0]));
+            memmove(cell.askid[0], cell.askid[1], sizeof(cell.askid) - sizeof(cell.askid[0]));
             memset(cell.ask[--cell.asks], 0, sizeof(cell.ask[0]));
+            memset(cell.askid[cell.asks], 0, sizeof(cell.askid[0]));
         }
         pthread_mutex_unlock(&cell.mu);
 
         int fd = open(SB_CELL_PATH, ask[0] ? O_RDWR : O_RDONLY);
+        int err = fd == -1 ? (errno ? errno : EIO) : 0;
         ssize_t n = -1;
         if (fd != -1) {
             if (ask[0]) {
-                (void)!write(fd, ask, strlen(ask));     /* the answer is in the text */
+                /* The text says what happened last; the errno is the answer
+                 * to this very request. */
+                if (write(fd, ask, strlen(ask)) < 0) {
+                    err = errno ? errno : EIO;
+                }
                 memset(ask, 0, sizeof(ask));
             }
             n = read(fd, text, sizeof(text) - 1);
             close(fd);
         }
         pthread_mutex_lock(&cell.mu);
+        if (id[0]) {
+            if (cell.acks == 8) {
+                memmove(&cell.ack[0], &cell.ack[1], 7 * sizeof(cell.ack[0]));
+                cell.acks--;
+            }
+            memcpy(cell.ack[cell.acks].id, id, sizeof(id));
+            cell.ack[cell.acks++].err = err;
+        }
         cell.len = n > 0 ? (size_t)n : 0;
         memcpy(cell.text, text, cell.len);
         cell.at_ns = sb_now_ns();
@@ -138,14 +157,32 @@ static void *cell_thread(void *arg)
     return NULL;
 }
 
-/* Sign in or out. The code goes to the cell keeper and into no log. */
+/* Sign in or out: "in NAME CODE [ID]". The code goes to the cell keeper and
+ * into no log. The ID (8 hex digits) is the sender's mark: the keeper never
+ * sees it, the answer to that request comes back under it. */
 static void cell_request(const char *line)
 {
+    char verb[8], name[24], code[16], id[16] = "", more;
+    int n = sscanf(line, "%7s %23s %15s %15s %c", verb, name, code, id, &more);
+    if ((n != 3 && n != 4) || strlen(id) > 8 || (n == 4 && strlen(id) != 8)) {
+        return;
+    }
+    for (const char *p = id; *p; p++) {
+        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) {
+            return;
+        }
+    }
+    char ask[64];
+    if (snprintf(ask, sizeof(ask), "%s %s %s", verb, name, code) >= (int)sizeof(ask)) {
+        return;
+    }
     pthread_mutex_lock(&cell.mu);
-    if (cell.asks < 16 && strlen(line) < sizeof(cell.ask[0])) {
-        strcpy(cell.ask[cell.asks++], line);
+    if (cell.asks < 16) {
+        strcpy(cell.ask[cell.asks], ask);
+        strcpy(cell.askid[cell.asks++], id);
     }
     pthread_mutex_unlock(&cell.mu);
+    memset(ask, 0, sizeof(ask));
 }
 
 /* The keeper's own text, as JSON. Names and messages are printable and carry
@@ -153,9 +190,16 @@ static void cell_request(const char *line)
 static void put_cell(void)
 {
     char text[sizeof(cell.text)], *save = NULL;
+    char aid[8][9];
+    int aerr[8], acks;
     pthread_mutex_lock(&cell.mu);
     size_t n = sb_now_ns() - cell.at_ns < 1000000000ull ? cell.len : 0;
     memcpy(text, cell.text, n);
+    for (int i = 0; i < cell.acks; i++) {
+        memcpy(aid[i], cell.ack[i].id, sizeof(aid[i]));
+        aerr[i] = cell.ack[i].err;
+    }
+    acks = cell.acks;
     pthread_mutex_unlock(&cell.mu);
     if (n == 0) {
         put("\"cell\":null,");
@@ -179,7 +223,11 @@ static void put_cell(void)
         put("%s\"%s\":\"%s\"", sep, l, v);
         sep = ",";
     }
-    put("},");
+    put("%s\"ack\":[", sep);
+    for (int i = 0; i < acks; i++) {
+        put("%s[\"%s\",%d]", i ? "," : "", aid[i], aerr[i]);
+    }
+    put("]},");
 }
 
 static pid_t controller(void)
