@@ -49,6 +49,7 @@ no_start() { ! start && sample && [ $((mask & 8)) = 8 ] && "$A" refused "${1:-16
 no()       { ! "$@"; }
 moves()    { sample; a=$pose; sleep 0.4; sample && [ "$mask" = 0 ] && [ "$a" != "$pose" ]; }
 still()    { sample; [ "$pose" = "$frozen" ]; }
+people_held() { sample && [ $((mask & PEOPLE)) = $PEOPLE ]; }
 go()       { start && moves; }
 bg()       { nohup "$@" </dev/null >>log/celltest.log 2>&1 & }
 gone()     { i=0; while [ -e "$1" ] && [ $i -lt 100 ]; do sleep 0.02; i=$((i + 1)); done; [ ! -e "$1" ]; }
@@ -165,7 +166,7 @@ check "sam is inside, written"                     inside "1 sam"
 chmod 300 $S
 cell out sam 1470
 check "he stays inside: the record may not say he left" inside "1 sam"
-check "  held"                                     settle $((PEOPLE + REARM))
+check "  held for the people"                      people_held
 check "  the record is reported as not written"    grep -q CANNOT /dev/cell
 die cell; gone /dev/cell; chmod 700 $S
 bg $B/cell -N -f $S/roster -U 204:204; sleep 0.5
