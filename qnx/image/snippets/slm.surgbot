@@ -33,7 +33,7 @@
     <SLM:depend>surgbot-devarm</SLM:depend>
     <SLM:depend>surgbot-shm</SLM:depend>
     <SLM:command>/proc/boot/safetymon</SLM:command>
-    <SLM:args>-w 10000 -m 12 -- /proc/boot/armctl</SLM:args>
+    <SLM:args>-w 10000 -m 12 -- /proc/boot/armctl -C 130,-50,130,50,40,90</SLM:args>
     <SLM:waitfor wait="pathname">/dev/name/local/surgbot_safety</SLM:waitfor>
     <SLM:type>safetymon_t</SLM:type><SLM:user>201:201</SLM:user>
     <SLM:stop stop="signal" child="true">SIGTERM</SLM:stop>
