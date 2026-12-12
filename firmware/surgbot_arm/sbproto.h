@@ -51,11 +51,11 @@
 /* flags bits */
 #define SBP_F_ESTOP     0x01u      /* E-stop switch is open right now */
 #define SBP_F_LATCHED   0x02u      /* E-stop latched, waiting for R */
-#define SBP_F_LINK      0x04u      /* no valid J frame for SBP_LINK_MS */
+#define SBP_F_LINK      0x04u      /* J and H stopped for SBP_LINK_MS; cleared by H */
 #define SBP_F_LOCAL     0x08u      /* local jog mode */
 #define SBP_F_CLAMPED   0x10u      /* last J target hit a servo limit */
 #define SBP_F_HOLD      0x20u      /* host sent H */
-#define SBP_F_WAITING   0x40u      /* no J frame since boot */
+#define SBP_F_WAITING   0x40u      /* no H since boot: J is ignored */
 
 /* XOR of n bytes. */
 static inline uint8_t sbp_xor(const char *s, size_t n)

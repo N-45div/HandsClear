@@ -82,12 +82,21 @@ def show(st):
 class Board:
     def __init__(self, port):
         import serial  # imported here so 'selftest' works without pyserial
-        # Opening the port resets most ESP32 boards; give it time to boot.
-        self.ser = serial.Serial(port, BAUD, timeout=0.02)
+        # Keep DTR and RTS low from before the port opens until after it
+        # closes: on the ESP32-S3 native USB port (and boards with an
+        # auto-reset circuit) toggling them reboots the board, and a reboot
+        # snaps every servo back to its home angle.
+        self.ser = serial.Serial()
+        self.ser.port = port
+        self.ser.baudrate = BAUD
+        self.ser.timeout = 0.02
+        self.ser.dtr = False
+        self.ser.rts = False
+        self.ser.open()
         self.buf = b""
         self.info = None
         self.status = None
-        time.sleep(1.5)
+        time.sleep(0.2)
         self.ser.reset_input_buffer()
         self.send("?")
 
@@ -172,6 +181,7 @@ def cmd_wave(a):
     if st["flags"] & 0x02:
         sys.exit("E-stop is latched: close the switch, run 'resume', then wave")
     start = list(st["servo"])
+    b.send("H")          # the board ignores J until it has seen an H
     print("following: %s sways +-%d deg around 90. Ctrl+C to stop." % (NAMES[i], a.amp))
     seq, t0, last = 1, time.time(), 0
     try:
@@ -245,6 +255,7 @@ class Driver:
         self.b = board
         self.seq = 1
         self.t = list(board.status["servo"])
+        board.send("H")      # the board ignores J until it has seen an H
 
     def tick(self):
         self.b.ser.write(make_j(self.seq, self.t).encode("ascii"))
