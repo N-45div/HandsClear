@@ -63,6 +63,10 @@ start button count. With the real arm, the camera is needed unless you say
    ```
 
 Cover the camera, turn it away or stop the program: each of them holds the arm.
+
+To see what a wrong camera AI can do, run `python host/tools/lying_ai.py` in place of
+the detector. It never looks and always says "clear". Sign in and press START: refused.
+
 The model is an off-the-shelf one, see [MODEL.md](../host/vision/MODEL.md).
 
 ## Phones
