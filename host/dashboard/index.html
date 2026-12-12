@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hands Clear</title>
+<style>
+:root { --ink: #14181c; --dim: #59636e; --page: #e9ecef; --card: #ffffff; --line: #c9d0d7;
+        --stop: #c8201f; --go: #14774a; --wait: #f2b705; color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; background: var(--page); color: var(--ink);
+       font: 17px/1.4 system-ui, "Segoe UI", sans-serif; display: flex; flex-direction: column; }
+header { padding: 26px 32px 24px; background: var(--dim); color: #fff; display: flex; align-items: center; gap: 26px; }
+header svg { width: 84px; height: 84px; flex: none; }
+h1 { margin: 0; font-size: clamp(38px, 5.4vw, 76px); line-height: 1; letter-spacing: -0.02em; font-weight: 800; }
+header p { margin: 8px 0 0; font-size: clamp(18px, 1.9vw, 26px); }
+body.stop header { background: var(--stop); } body.go header { background: var(--go); }
+body.wait header { background: var(--wait); color: var(--ink); }
+#flash { margin-left: auto; text-align: right; font-weight: 700; font-size: 22px; max-width: 22ch; opacity: 0; }
+#flash.on { opacity: 1; }
+
+.locks { display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 16px; padding: 20px 32px 0; }
+.lock { background: var(--card); border: 1px solid var(--line); border-top: 8px solid var(--stop); border-radius: 4px 4px 10px 10px;
+        padding: 16px 18px 18px; min-height: 330px; display: flex; flex-direction: column; min-width: 0; }
+.lock.open { border-top-color: var(--go); } .lock.off { border-top-color: var(--line); }
+.lock h2 { margin: 0; font-size: 22px; } .lock .says { margin: 2px 0 14px; font-size: 19px; font-weight: 650; color: var(--stop); }
+.lock.open .says { color: var(--go); } .lock.off .says { color: var(--dim); }
+.lock .rule { margin: auto 0 0; padding-top: 14px; color: var(--dim); font-size: 15px; }
+
+/* Each person is a lockout tag hanging on the cell. */
+#tags { display: flex; flex-wrap: wrap; gap: 12px; }
+.tag { position: relative; min-width: 128px; padding: 34px 14px 12px; text-align: center; color: var(--ink); background: var(--wait);
+       border-radius: 10px; font-size: 25px; font-weight: 800; overflow-wrap: anywhere; }
+.tag::before { content: ""; position: absolute; top: 10px; left: 50%; width: 15px; height: 15px; margin-left: -7px; border-radius: 50%;
+               background: var(--card); }
+.tag small { display: block; font-size: 13px; font-weight: 600; }
+.tag.unknown { background: var(--stop); color: #fff; }
+
+#view { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: #22282e; display: block; }
+.noview { width: 100%; aspect-ratio: 16 / 9; border-radius: 6px; background: #22282e; color: #c6ced6; display: grid; place-items: center; }
+.press { display: grid; place-items: center; flex: 1; }
+.press span { width: 138px; height: 138px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 22px;
+              color: #fff; background: #8b959f; border: 10px solid #dfe3e7; }
+.ready .press span { background: var(--go); } .open .press span { background: var(--go); border-color: #bfe0cf; }
+
+.below { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px 32px 18px; flex: 1; }
+.box { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; min-width: 0; }
+.box h2 { margin: 0 0 8px; font-size: 18px; }
+#log { list-style: none; margin: 0; padding: 0; font-size: 16px; }
+#log li { display: flex; gap: 14px; padding: 5px 0; border-top: 1px solid var(--page); }
+#log time { color: var(--dim); font-variant-numeric: tabular-nums; } #log .bad { color: var(--stop); font-weight: 650; }
+canvas { display: block; width: 100%; height: 210px; }
+footer { padding: 0 32px 20px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; color: var(--dim); font-size: 14px; }
+button { font: inherit; font-weight: 650; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 9px 16px; cursor: pointer; }
+button:hover { border-color: var(--ink); } button:focus-visible { outline: 3px solid #2f7de1; outline-offset: 2px; }
+button.estop { background: var(--stop); border-color: var(--stop); color: #fff; }
+footer a { color: inherit; } #facts { margin-left: auto; }
+[hidden] { display: none !important; }
+@media (max-width: 900px) { .locks, .below { grid-template-columns: 1fr; padding-left: 16px; padding-right: 16px; } .lock { min-height: 0; }
+  header { padding: 20px 16px; } header svg { display: none; } footer { padding: 0 16px 20px; } #flash { display: none; } }
+@media (prefers-reduced-motion: no-preference) { header, .lock { transition: background-color .15s, border-color .15s; } }
+</style>
+</head>
+<body>
+<header role="status" aria-live="polite">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+    <rect x="4" y="11" width="16" height="10" rx="2" fill="currentColor" stroke="none"/><path id="shackle" d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+  <div><h1 id="state">Connecting</h1><p id="why">Waiting for the cell.</p></div>
+  <div id="flash"></div>
+</header>
+
+<section class="locks">
+  <div class="lock off" id="people"><h2>People inside</h2><p class="says">?</p><div id="tags"></div>
+    <p class="rule">Each person signs out with their own code. Nobody else can do it for them.</p></div>
+  <div class="lock off" id="camera"><h2>Camera AI</h2><p class="says">?</p>
+    <img id="view" alt="Camera view of the cell" hidden><div class="noview" id="noview">No picture</div>
+    <p class="rule">The AI can only say no. If it goes quiet or cannot see, that is a no.</p></div>
+  <div class="lock off" id="start"><h2>Start button</h2><p class="says">?</p><div class="press"><span>START</span></div>
+    <p class="rule">A person outside presses it. After any stop, it has to be pressed again.</p></div>
+</section>
+
+<section class="below">
+  <div class="box"><h2>What happened</h2><ol id="log"></ol></div>
+  <div class="box"><h2 id="armTitle">Arm</h2><canvas id="arm" aria-label="Arm from above and from the side"></canvas></div>
+</section>
+<footer>
+  <button class="estop" id="estop">Stop</button>
+  <button id="sim" hidden>Press start (simulated arm)</button>
+  <a href="/me">Sign in page</a><a href="/engineering">Engineering view</a><span id="facts"></span>
+</footer>
+
+<script>
+"use strict";
+const ESTOP = 1, SAFETY = 2, LINK = 4, REARM = 8, PEOPLE = 16, CAMERA = 32;
+const $ = id => document.getElementById(id);
+let last = null, at = 0, flashUntil = 0, prev = null;
+
+const send = cmd => fetch("/cmd", { method: "POST", body: cmd }).catch(() => {});
+$("estop").onclick = () => send("estop");
+$("sim").onclick = async () => { await send("resume"); send("rearm"); };
+document.addEventListener("keydown", e => { if (e.code === "Space" && e.target === document.body) { e.preventDefault(); send("estop"); } });
+
+const names = c => c ? c.inside.split(" ").slice(1) : [];
+const list = w => w.length < 2 ? w.join("") : w.slice(0, -1).join(", ") + " and " + w.at(-1);
+const inside = w => w.length === 1 && w[0] === "unknown" ? "Somebody is still inside" : `${list(w.map(n => n === "unknown" ? "somebody" : n))} ${w.length > 1 ? "are" : "is"} still inside`;
+
+function reason(d) {
+  const h = d.ctl.hold, who = names(d.cell);
+  if (d.ctl.driver === false) return "The arm driver is not running.";
+  if (!d.cell) return "The record of who is inside is not answering.";
+  if (h & PEOPLE) return who.length ? inside(who) + "." : "Checking who is inside.";
+  if (h & CAMERA) return { hand: "The camera sees a hand.", blind: "The camera cannot see the cell.", silent: "The camera is not answering." }[d.cell.camera] || "Waiting for the camera.";
+  if (h & LINK) return "No link to the arm.";
+  if (h & ESTOP) return "The stop button is in.";
+  if (h & SAFETY) return "The safety monitor is holding the arm.";
+  return "";
+}
+
+function log(text, bad) {
+  const li = document.createElement("li"), t = document.createElement("time"), s = document.createElement("span");
+  t.textContent = new Date().toLocaleTimeString([], { hour12: false }); s.textContent = text; if (bad) s.className = "bad";
+  li.append(t, s); $("log").prepend(li); while ($("log").children.length > 7) $("log").lastChild.remove();
+}
+
+function watch(d) {                      // turn changes into plain sentences
+  const c = d.ctl, p = prev; prev = d;
+  if (!p) return;
+  const n = x => x.cell ? x.cell.last.split(" ")[0] : null;
+  if (d.cell && p.cell && n(d) !== n(p)) { const m = d.cell.last.split(" ").slice(1).join(" "); log(m, /refused|hand|cannot/.test(m)); }
+  if (d.cell && !p.cell) log("Cell keeper is back. " + (names(d.cell).length ? `It remembers: ${list(names(d.cell))}.` : "Nobody inside."));
+  if (!d.cell && p.cell) log("Cell keeper died. The arm is held.", true);
+  if (!c.driver && p.ctl.driver) log("Arm driver died. The arm is held.", true);
+  if (c.driver && !p.ctl.driver) log("Arm driver is back, still held.");
+  if (!c.driver || !p.ctl.driver) return;
+  if (c.pid !== p.ctl.pid) c.pid ? log("Controller is running again, still held.") : log("Controller died. The arm is held.", true);
+  if (c.start[1] > p.ctl.start[1]) {
+    const who = names(d.cell), why = c.start[2] & PEOPLE ? inside(who) : c.start[2] & CAMERA ? "camera says no" : "something else holds the arm";
+    log("START REFUSED: " + why, true);
+    $("flash").textContent = "START REFUSED"; flashUntil = performance.now() + 2500;
+  }
+  if (c.start[0] > p.ctl.start[0]) log("Start accepted.");
+  if ((c.hold & ESTOP) && !(p.ctl.hold & ESTOP)) log("Stop button.", true);
+  if ((c.hold & CAMERA) && !(p.ctl.hold & CAMERA) && d.cell) log(reason(d), true);
+}
+
+function lock(id, open, text, off) { $(id).className = "lock" + (off ? " off" : open ? " open" : ""); $(id).querySelector(".says").textContent = text; }
+
+function show(d) {
+  const c = d.ctl, h = c.driver ? c.hold : 255, who = names(d.cell), other = h & ~REARM;
+  document.body.className = h === 0 ? "go" : other ? "stop" : "wait";
+  $("state").textContent = h === 0 ? "Working" : other ? "Locked" : "Waiting for start";
+  $("why").textContent = h === 0 ? "Nobody inside. Keep out, or it stops." : other ? reason(d) : "Clear. Somebody outside has to press start.";
+  $("shackle").setAttribute("d", h === 0 ? "M8 11V7a4 4 0 0 1 7.6-1.8" : "M8 11V7a4 4 0 0 1 8 0v4");
+
+  lock("people", d.cell && !who.length, !d.cell ? "Not answering: counts as occupied" : who.length ? `${who.length} inside` : "Nobody inside");
+  const key = who.join();
+  if ($("tags").dataset.key !== key) {
+    $("tags").dataset.key = key;
+    $("tags").replaceChildren(...who.map(n => { const t = document.createElement("div"); t.className = "tag" + (n === "unknown" ? " unknown" : "");
+      const s = document.createElement("small"); s.textContent = n === "unknown" ? "who is it?" : "is inside"; t.append(n, s); return t; }));
+  }
+  const cam = d.cell ? d.cell.camera : "silent";
+  lock("camera", cam === "clear", { clear: "Sees no hand", hand: "Sees a hand", blind: "Cannot see the cell", silent: "Not answering", none: "Not fitted" }[cam], cam === "none");
+  lock("start", h === 0, h === 0 ? "Pressed" : other ? "Will be refused" : "Press to start");
+  $("start").classList.toggle("ready", h === REARM);
+  $("sim").hidden = c.backend !== 0;
+  $("armTitle").textContent = c.backend === 0 ? "Arm (simulated)" : "Arm (position reported by the arm board)";
+  $("facts").textContent = `Demonstrator, not a safety-rated system`;
+}
+
+function drawArm(d) {
+  const cv = $("arm"), r = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight, g = cv.getContext("2d");
+  if (cv.width !== Math.round(w * r)) { cv.width = Math.round(w * r); cv.height = Math.round(h * r); }
+  g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
+  const q = d.ctl.qm, a = q[1], b = q[1] + q[2], L = [55, 110, 120];        // qnx/common/kin.c
+  const P = [[0, 0], [0, L[0]], [L[1] * Math.cos(a), L[0] + L[1] * Math.sin(a)]];
+  P.push([P[2][0] + L[2] * Math.cos(b), P[2][1] + L[2] * Math.sin(b)]);
+  const s = Math.min(w / 2 / 270, h / 250), half = w / 2;
+  const side = ([x, z]) => [half + 24 + x * s, h - 22 - z * s], top = ([x]) => [24 + x * Math.cos(q[0]) * s, h / 2 - x * Math.sin(q[0]) * s];
+  g.font = "13px system-ui, sans-serif"; g.fillStyle = "#59636e"; g.fillText("from above", 4, 14); g.fillText("from the side", half + 4, 14);
+  g.strokeStyle = "#c9d0d7"; g.lineWidth = 2; g.beginPath(); g.moveTo(half + 4, h - 21); g.lineTo(w - 4, h - 21); g.stroke();
+  for (const f of [top, side]) {
+    const p = P.map(f); g.strokeStyle = "#14181c"; g.lineWidth = 9; g.lineJoin = g.lineCap = "round";
+    g.beginPath(); p.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.stroke();
+    g.fillStyle = d.ctl.grip > 0.5 ? "#f2b705" : "#ffffff"; g.lineWidth = 3; g.beginPath(); g.arc(...p[3], 8, 0, 7); g.fill(); g.stroke();
+  }
+}
+
+new EventSource("/events").onmessage = m => { try { last = JSON.parse(m.data); } catch { return; } at = performance.now(); watch(last); };
+(function frame() {
+  if (performance.now() - at > 1500) { document.body.className = ""; $("state").textContent = "No contact"; $("why").textContent = "This screen has lost the cell. Treat it as occupied."; }
+  else if (last) { show(last); drawArm(last); }
+  $("flash").classList.toggle("on", performance.now() < flashUntil);
+  requestAnimationFrame(frame);
+})();
+(function picture() {                    // the next picture is asked for when this one is in
+  const im = new Image(), again = ms => setTimeout(picture, ms);
+  im.onload = () => { $("view").src = im.src; $("view").hidden = false; $("noview").hidden = true; again(100); };
+  im.onerror = () => { $("view").hidden = true; $("noview").hidden = false; again(1000); };
+  im.src = "/frame?" + Date.now();
+})();
+</script>
+</body>
+</html>

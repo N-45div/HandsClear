@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hands Clear: sign in</title>
+<style>
+:root { --ink: #14181c; --dim: #59636e; --page: #e9ecef; --card: #ffffff; --line: #c9d0d7;
+        --stop: #c8201f; --go: #14774a; --wait: #f2b705; color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 18px/1.4 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 440px; margin: 0 auto; padding: 20px 16px 40px; }
+h1 { font-size: 20px; margin: 0 0 14px; }
+#now { border-radius: 10px; padding: 16px; color: #fff; background: var(--dim); font-size: 24px; font-weight: 700; line-height: 1.2; }
+#now.full { background: var(--stop); } #now.empty { background: var(--go); }
+#now small { display: block; font-size: 15px; font-weight: 400; margin-top: 4px; }
+form { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-top: 14px; }
+label { display: block; font-size: 15px; color: var(--dim); margin-bottom: 12px; }
+input { display: block; width: 100%; margin-top: 4px; padding: 12px; font: inherit; font-size: 22px; color: var(--ink);
+        background: #fff; border: 1px solid var(--line); border-radius: 8px; }
+button { width: 100%; min-height: 64px; margin-top: 8px; font: inherit; font-size: 20px; font-weight: 700; border: 0;
+         border-radius: 8px; color: #fff; background: var(--ink); }
+button.out { background: #fff; color: var(--ink); border: 2px solid var(--ink); }
+button:focus-visible, input:focus-visible { outline: 3px solid #2f7de1; outline-offset: 2px; }
+#answer { min-height: 1.4em; margin: 14px 2px 0; font-weight: 600; }
+.hint { color: var(--dim); font-size: 15px; margin: 12px 2px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Robot cell 1</h1>
+  <div id="now" role="status">Connecting…</div>
+  <form id="f">
+    <label>Your name<input id="name" autocomplete="off" autocapitalize="none" maxlength="15" pattern="[A-Za-z0-9_\-]+" required></label>
+    <label>Your code (4 to 8 digits)<input id="code" type="password" inputmode="numeric" autocomplete="off" maxlength="8" pattern="[0-9]{4,8}" required></label>
+    <button type="submit" value="in" id="in">I'm going in</button>
+    <button type="submit" value="claim" id="claim" hidden>The unknown person is me</button>
+    <button type="submit" value="out" class="out">I'm out</button>
+  </form>
+  <p id="answer" aria-live="polite"></p>
+  <p class="hint">Pick a code when you go in. Only that code takes you off the list, so don't share it.</p>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let seq = null, at = 0;
+$("name").value = localStorage.getItem("name") || "";
+$("f").addEventListener("submit", async e => {
+  e.preventDefault();
+  const name = $("name").value.trim(), code = $("code").value;
+  localStorage.setItem("name", name);
+  $("answer").textContent = "Asking the cell…";
+  try {
+    const r = await fetch("/people", { method: "POST", body: `${e.submitter.value} ${name} ${code}` });
+    if (!r.ok) $("answer").textContent = "Check the name and the code.";
+  } catch { $("answer").textContent = "No connection. Nothing was changed."; }
+  $("code").value = "";
+});
+new EventSource("/events").onmessage = m => {
+  let d; try { d = JSON.parse(m.data); } catch { return; }
+  at = performance.now();
+  const c = d.cell, box = $("now");
+  if (!c) { box.className = "full"; box.innerHTML = "Cell keeper not answering<small>The arm is held. Stay out.</small>"; return; }
+  const who = c.inside.split(" ").slice(1), small = document.createElement("small");
+  box.className = who.length ? "full" : "empty";
+  box.textContent = who.length ? who.join(", ") + (who.length > 1 ? " are inside" : " is inside") : "Nobody is inside";
+  small.textContent = who.length ? "The arm cannot start." : "Sign in before you go in.";
+  box.append(small);
+  $("claim").hidden = !who.includes("unknown"); $("in").hidden = !$("claim").hidden;
+  const [n, ...msg] = c.last.split(" ");
+  if (seq !== null && n !== seq) $("answer").textContent = msg.join(" ");
+  seq = n;
+};
+setInterval(() => { if (performance.now() - at > 2000) { $("now").className = ""; $("now").textContent = "No answer from the cell. Treat it as occupied."; } }, 500);
+</script>
+</body>
+</html>
