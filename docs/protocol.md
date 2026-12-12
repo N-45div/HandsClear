@@ -33,7 +33,7 @@ counted; it never moves a servo.
 | `H` or `H,<seq>` | hold: freeze the servos where they are. Also the host's acknowledgement after a stop, see below. A number comes back in `jseq`, so the host can tell which status lines were made after it |
 | `R` | resume after an E-stop or a reset; only accepted once the switch is closed |
 | `P*HH` | the empty arm stands at the rest pose (`HOME` in `sbproto.h`): bring the servos up, one at a time. Only with a checksum, only with the switch closed and not latched, and only from a board with no pose |
-| `L` | local jog, bring-up only. The host must keep sending `L`. A stick button must be held, and the servos stay within a short range of where the jog began. When the `L` lines stop, the jog ends and the board is in LINK |
+| `L` | local jog, bring-up only. It starts only right after an `H`; an `L` without one does nothing. The host must keep sending `L`. The sticks move nothing until all stick buttons were seen released, then a button must be held, and the servos stay within a short range of where the jog began. When the `L` lines stop, the jog ends and the board is in LINK. It does not start again until the host sends `H` |
 | `?` | print the I line |
 
 `J` always needs a checksum. The single-letter commands may also be typed by
@@ -87,8 +87,9 @@ on `?`. It reports the protocol version and each servo's limits.
    time at the rest pose. Park only with the arm standing there, empty and
    supported, and with the servo adapter unplugged until the park has been
    confirmed: a servo jumps to its first angle. A failed PWM call counts as a
-   reset. The board cannot see servo power and cannot see a stalled servo.
-7. **Local jog** ends by itself when the host stops sending `L`.
+   reset, and the board takes the signal off all four servo pins. The board cannot see servo power and cannot see a stalled servo.
+7. **Local jog** ends by itself when the host stops sending `L`. A new one starts only after an
+   `H`, so a jog that lost the link never resumes by itself, and the travel range is renewed only by a person who starts it again.
 
 "Freeze" keeps the PWM on at the current angle, so the servos hold the arm
 up instead of letting it drop. The RGB LED shows the state:
