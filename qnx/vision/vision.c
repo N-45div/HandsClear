@@ -21,6 +21,32 @@
 
 #include "surgbot.h"
 
+/* One line to the keeper. A write that fails for another reason than a
+ * refusal (EINVAL: too old, not understood) is tried once more on a new
+ * handle: the keeper may have restarted. 0 if it was written or refused. */
+static int send_line(int *fd, const char *line, size_t n)
+{
+    for (int tries = 0; tries < 2; tries++) {
+        if (*fd == -1 && (*fd = open(SB_CELL_CAM_PATH, O_WRONLY)) == -1) {
+            return -1;
+        }
+        if (write(*fd, line, n) != -1 || errno == EINVAL) {
+            return 0;
+        }
+        close(*fd);
+        *fd = -1;
+    }
+    return -1;
+}
+
+/* The newest veto not delivered; sent again with the next report, where the
+ * keeper still believes it (it judges the stamp). */
+static void keep(char *held, size_t *held_n, const char *line, size_t n)
+{
+    memcpy(held, line, n);
+    *held_n = n;
+}
+
 int main(int argc, char **argv)
 {
     int port = 5007, opt;
@@ -55,26 +81,32 @@ int main(int argc, char **argv)
     sb_log(SLOG2_INFO, "camera reports on :%d, running as uid %d", port, (int)geteuid());
 
     int fd = -1;
+    char held[64];                      /* a veto that could not be delivered yet */
+    size_t held_n = 0;
     for (;;) {
         char buf[64], newer[64];
         ssize_t n = recv(rx, buf, sizeof(buf), 0), m;
         if (n <= 0) {
             continue;
         }
+        /* Open before anything is thrown away: with the list's keeper just
+         * restarted the handle is stale or not there yet. */
+        if (fd == -1) {
+            fd = open(SB_CELL_CAM_PATH, O_WRONLY);
+        }
+        if (held_n && send_line(&fd, held, held_n) == 0) {
+            held_n = 0;
+        }
         while ((m = recv(rx, newer, sizeof(newer), MSG_DONTWAIT)) > 0) {
-            /* Catch up, but never skip a "hand" on the way to a "clear". */
-            if (buf[0] == 'h' && fd != -1) {
-                (void)!write(fd, buf, (size_t)n);
+            /* Catch up, but never skip a "hand" or "blind" on the way to a "clear". */
+            if ((buf[0] == 'h' || buf[0] == 'b') && send_line(&fd, buf, (size_t)n) != 0) {
+                keep(held, &held_n, buf, (size_t)n);
             }
             memcpy(buf, newer, (size_t)m);
             n = m;
         }
-        if (fd == -1 && (fd = open(SB_CELL_CAM_PATH, O_WRONLY)) == -1) {
-            continue;
-        }
-        if (write(fd, buf, (size_t)n) == -1 && errno != EINVAL) {
-            close(fd);
-            fd = -1;
+        if (send_line(&fd, buf, (size_t)n) != 0 && (buf[0] == 'h' || buf[0] == 'b')) {
+            keep(held, &held_n, buf, (size_t)n);
         }
     }
 }

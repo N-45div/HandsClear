@@ -260,6 +260,23 @@ die cell; gone /dev/cell
 bg $B/cell -N -f $R; sleep 0.5
 cell override unknown
 
+echo "== a hand through vision, to a keeper that has just restarted"
+# vision holds a handle to the keeper's camera path, which is stale after a restart.
+# The hand must get through anyway, and a "clear" right behind it must not undo it.
+die cell; gone /dev/cell
+bg $B/cell -f $R; sleep 0.5
+bg $B/vision -L 5107; vp=$!; sleep 0.5
+V="$B/vision_send 5107"
+$V clear; sleep 0.3
+die cell; gone /dev/cell
+bg $B/cell -f $R; sleep 0.5
+$V hand clear; sleep 0.1
+check "hand, then clear: the hand stands"          grep -q "camera  hand" /dev/cell
+kill $vp
+die cell; gone /dev/cell
+bg $B/cell -N -f $R; sleep 0.5
+cell override unknown
+
 echo "== damaged record"
 cell in ravi 1357
 die cell; gone /dev/cell

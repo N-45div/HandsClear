@@ -24,7 +24,7 @@ DIARY  := common/diarylib.c
 
 BINS := $(OUT)/devarm $(OUT)/armctl $(OUT)/safetymon $(OUT)/telemetry $(OUT)/aiload \
         $(OUT)/vcpu_spin $(OUT)/kin_test $(OUT)/proto_test $(OUT)/lease_test $(OUT)/rearm_test \
-        $(OUT)/arm_test $(OUT)/cell $(OUT)/vision $(OUT)/roster_test $(OUT)/diary $(OUT)/diary_test
+        $(OUT)/arm_test $(OUT)/cell $(OUT)/vision $(OUT)/roster_test $(OUT)/diary $(OUT)/diary_test $(OUT)/vision_send
 
 # Serial protocol shared with the ESP32 firmware (header only).
 PROTO  := ../firmware/surgbot_arm/sbproto.h
@@ -69,6 +69,9 @@ $(OUT)/cell: cell/cell.c $(COMMON) $(ROSTER) $(DIARY) common/roster.h $(HDRS) | 
 
 $(OUT)/vision: vision/vision.c $(COMMON) $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ vision/vision.c $(COMMON) $(LDLIBS) $(COMMON_LIBS) -lsocket -lsecpol
+
+$(OUT)/vision_send: tests/vision_send.c | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ tests/vision_send.c -lsocket
 
 $(OUT)/diary: diary/diary.c $(COMMON) $(DIARY) $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ diary/diary.c $(COMMON) $(DIARY) $(LDLIBS) $(COMMON_LIBS) -lsecpol
