@@ -16,14 +16,15 @@ LDLIBS := -lm
 COMMON := common/shm.c common/rt.c common/log.c
 COMMON_LIBS := -lslog2
 KIN    := common/kin.c
-HDRS   := common/surgbot.h common/kin.h common/lease.h
+HDRS   := common/surgbot.h common/kin.h common/lease.h common/diarylib.h
 LEASE  := common/lease.c
 REARM  := common/rearm.c
 ROSTER := common/roster.c
+DIARY  := common/diarylib.c
 
 BINS := $(OUT)/devarm $(OUT)/armctl $(OUT)/safetymon $(OUT)/telemetry $(OUT)/aiload \
         $(OUT)/vcpu_spin $(OUT)/kin_test $(OUT)/proto_test $(OUT)/lease_test $(OUT)/rearm_test \
-        $(OUT)/arm_test $(OUT)/cell $(OUT)/vision $(OUT)/roster_test
+        $(OUT)/arm_test $(OUT)/cell $(OUT)/vision $(OUT)/roster_test $(OUT)/diary $(OUT)/diary_test
 
 # Serial protocol shared with the ESP32 firmware (header only).
 PROTO  := ../firmware/surgbot_arm/sbproto.h
@@ -33,8 +34,8 @@ all: $(BINS)
 $(OUT):
 	mkdir -p $@
 
-$(OUT)/devarm: devarm/devarm.c $(COMMON) $(KIN) $(LEASE) $(REARM) common/rearm.h $(HDRS) $(PROTO) | $(OUT)
-	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ devarm/devarm.c $(COMMON) $(KIN) $(LEASE) $(REARM) $(LDLIBS) $(COMMON_LIBS) -lsecpol
+$(OUT)/devarm: devarm/devarm.c $(COMMON) $(KIN) $(LEASE) $(REARM) $(DIARY) common/rearm.h $(HDRS) $(PROTO) | $(OUT)
+	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ devarm/devarm.c $(COMMON) $(KIN) $(LEASE) $(REARM) $(DIARY) $(LDLIBS) $(COMMON_LIBS) -lsecpol
 
 $(OUT)/armctl: armctl/armctl.c $(COMMON) $(KIN) $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ armctl/armctl.c $(COMMON) $(KIN) $(LDLIBS) $(COMMON_LIBS)
@@ -63,11 +64,17 @@ $(OUT)/lease_test: tests/lease_test.c $(LEASE) common/lease.h | $(OUT)
 $(OUT)/rearm_test: tests/rearm_test.c $(REARM) common/rearm.h common/surgbot.h $(PROTO) | $(OUT)
 	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ tests/rearm_test.c $(REARM)
 
-$(OUT)/cell: cell/cell.c $(COMMON) $(ROSTER) common/roster.h $(HDRS) | $(OUT)
-	$(QCC) $(CFLAGS) -o $@ cell/cell.c $(COMMON) $(ROSTER) $(LDLIBS) $(COMMON_LIBS) -lsecpol
+$(OUT)/cell: cell/cell.c $(COMMON) $(ROSTER) $(DIARY) common/roster.h $(HDRS) | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ cell/cell.c $(COMMON) $(ROSTER) $(DIARY) $(LDLIBS) $(COMMON_LIBS) -lsecpol
 
 $(OUT)/vision: vision/vision.c $(COMMON) $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ vision/vision.c $(COMMON) $(LDLIBS) $(COMMON_LIBS) -lsocket -lsecpol
+
+$(OUT)/diary: diary/diary.c $(COMMON) $(DIARY) $(HDRS) | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ diary/diary.c $(COMMON) $(DIARY) $(LDLIBS) $(COMMON_LIBS) -lsecpol
+
+$(OUT)/diary_test: tests/diary_test.c $(DIARY) $(HDRS) | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ tests/diary_test.c $(DIARY)
 
 $(OUT)/roster_test: tests/roster_test.c $(ROSTER) common/roster.h | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ tests/roster_test.c $(ROSTER)
@@ -88,7 +95,9 @@ check:
 	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/lease_test tests/lease_test.c $(LEASE)
 	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/rearm_test tests/rearm_test.c $(REARM)
 	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/roster_test tests/roster_test.c $(ROSTER)
+	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/diary_test tests/diary_test.c $(DIARY)
 	$(HOSTOUT)/roster_test
+	$(HOSTOUT)/diary_test
 	$(HOSTOUT)/kin_test
 	$(HOSTOUT)/proto_test
 	$(HOSTOUT)/lease_test

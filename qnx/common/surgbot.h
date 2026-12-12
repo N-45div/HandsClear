@@ -22,6 +22,7 @@
 
 #include <stdint.h>
 #include <sys/types.h>
+#include "diarylib.h"
 #ifdef __QNXNTO__
 #include <devctl.h>
 #include <sys/neutrino.h>
@@ -36,6 +37,9 @@
 #define SB_ARM_CELL_PATH "/dev/surgarm-cell"
 #define SB_CELL_PATH    "/dev/cell"
 #define SB_CELL_CAM_PATH "/dev/cell-camera"
+/* The action diary shows what happened, as text. Read only: nothing that decides
+ * about movement reads it, and nothing writes to it. */
+#define SB_HISTORY_PATH "/dev/history"
 
 /* ---- priorities ---- */
 #define SB_PRIO_SAFETY      70
@@ -43,6 +47,7 @@
 #define SB_PRIO_CELL        58
 #define SB_PRIO_DRIVER_IO   55
 #define SB_PRIO_TELEMETRY   15
+#define SB_PRIO_DIARY       12
 #define SB_PRIO_AI          10
 
 /* ---- timing ---- */
@@ -112,6 +117,9 @@ typedef union {
 #define DCMD_SB_HOLD      __DIOT (_DCMD_MISC, 0x53, uint32_t)
 #define DCMD_SB_RELEASE   __DIOT (_DCMD_MISC, 0x54, uint32_t)
 #define DCMD_SB_ALIVE     __DIOF (_DCMD_MISC, 0x55, uint32_t)
+/* Read only: copies the driver's last events (diarylib.h). Does not advance the arm,
+ * take a lease or change anything. The cell keeper has the same on SB_CELL_PATH. */
+#define DCMD_SB_EVENTS    __DIOTF(_DCMD_MISC, 0x57, sb_events_xchg_t)
 /* only on SB_ARM_CELL_PATH */
 #define DCMD_SB_CELL      __DIOT (_DCMD_MISC, 0x56, uint32_t)   /* cell keeper: its holds now */
 

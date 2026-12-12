@@ -94,6 +94,8 @@ static struct {
     sb_lease_t  lease;       /* which client connection holds which right */
     pid_t       refused_pid; /* last would-be second controller (logged once) */
     const char *dev;         /* serial backend: port name */
+    sb_ering_t  ring;        /* the last events, for the diary (common/diarylib.h) */
+    uint32_t    seen_hold;   /* every hold, as of the last check for "all gone but start" */
     char        status[1024]; /* text served by read() */
     size_t      status_len;
     const void *status_ocb;  /* the open handle that text was made for */
@@ -284,6 +286,33 @@ static void ser_send(const char *body)
     }
 }
 
+/* An event for the diary: a fixed-size copy into a ring, no calls that wait.
+ * Nothing here ever reads it back. */
+static void ev_add(uint32_t kind, uint32_t hold, uint32_t arg, const sb_joints_t *cmd)
+{
+    sb_event_t e;
+    memset(&e, 0, sizeof(e));
+    e.kind = kind;
+    e.hold = hold;
+    e.arg = arg;
+    e.ms = sb_now_ns() / 1000000ull;
+    if (cmd) {
+        memcpy(e.q, cmd->q, sizeof(e.q));
+        e.grip = cmd->grip;
+    }
+    sb_ering_add(&g.ring, &e);
+}
+
+/* Everything is held but the start button: say so once. */
+static void ev_holds_check(void)
+{
+    uint32_t now = g.hold | g.board_hold;
+    if ((g.seen_hold & ~SB_HOLD_REARM) && !(now & ~SB_HOLD_REARM) && (now & SB_HOLD_REARM)) {
+        ev_add(SB_EV_HOLDS_GONE, now, 0, NULL);
+    }
+    g.seen_hold = now;
+}
+
 static void hold_arm(uint32_t mask)
 {
     if (!mask) {
@@ -294,6 +323,8 @@ static void hold_arm(uint32_t mask)
     if ((g.hold & mask) == mask) {
         return;      /* repeating a hold must not flood the line or the gesture */
     }
+    /* The command is written down before the freeze takes its place. */
+    ev_add(SB_EV_HOLD_ADDED, mask & ~g.hold, g.lease.ctl != NULL, &g.cmd);
     g.hold |= mask;
     g.cmd = g.meas;
     if (g.backend == SB_BACKEND_SERIAL) {
@@ -323,6 +354,7 @@ static void start_refused(uint32_t hold)
 {
     g.refused++;
     g.refused_hold = hold;
+    ev_add(SB_EV_START_REFUSED, hold, g.lease.ctl != NULL, NULL);
     sb_log_rt(SLOG2_WARNING, "START REFUSED:%s%s%s%s%s",
               hold & SB_HOLD_PEOPLE ? " somebody is inside" : "",
               hold & SB_HOLD_CAMERA ? " camera not clear" : "",
@@ -511,6 +543,7 @@ static void ser_update(uint64_t now, int exchange)
         case SB_REARM:
             g.hold &= ~SB_HOLD_REARM;
             g.starts++;
+            ev_add(SB_EV_START_OK, g.hold | bh, g.starts, NULL);
             ser.pressing = 1;
             sb_log_rt(SLOG2_INFO, "B pressed after neutral: re-armed");
             break;
@@ -596,6 +629,7 @@ static void advance(uint64_t now, const sb_joints_t *cmd)
             g.cmd = g.hold ? g.meas : *cmd;
         }
     }
+    ev_holds_check();
 }
 
 /* ---------------- devctl handling ---------------- */
@@ -657,9 +691,16 @@ static int io_close_ocb(resmgr_context_t *ctp, void *reserved, iofunc_ocb_t *ocb
             hold_arm(SB_HOLD_SAFETY);
         }
     }
+    if (lost & SB_LEASE_SAFETY_LOST) {
+        ev_add(SB_EV_SAFETY_LOST, g.hold, 0, NULL);
+    }
+    if (lost & SB_LEASE_CTL_LOST) {
+        ev_add(SB_EV_CTL_LOST, g.hold, 0, NULL);
+    }
     if (g.cell == ocb) {
         g.cell = NULL;
         hold_arm(SB_HOLD_CELL);
+        ev_add(SB_EV_KEEPER_LOST, g.hold, 0, NULL);
         sb_log_rt(SLOG2_WARNING, "cell keeper (pid %d) closed its connection: "
                   "PEOPLE + CAMERA + REARM", (int)g.cell_pid);
         g.cell_pid = 0;
@@ -703,6 +744,21 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
     }
 
     switch (dcmd) {
+    case DCMD_SB_EVENTS: {
+        /* Read only: it copies the ring and nothing else. No advance(), no
+         * lease, no state, and it works on a handle opened for reading. */
+        if (in_len < sizeof(sb_events_req_t) || got < sizeof(sb_events_req_t)) {
+            return EINVAL;
+        }
+        sb_events_req_t req;
+        sb_events_rep_t rep;
+        memcpy(&req, in, sizeof(req));
+        sb_ering_read(&g.ring, &req, &rep);
+        memset(&msg->o, 0, sizeof(msg->o));
+        msg->o.nbytes = sizeof(rep);
+        memcpy(_DEVCTL_DATA(msg->o), &rep, sizeof(rep));
+        return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + sizeof(rep));
+    }
     case DCMD_SB_XCHG: {
         if (in_len < sizeof(sb_arm_cmd_t) || got < sizeof(sb_arm_cmd_t)) {
             return EINVAL;
@@ -825,6 +881,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
     default:
         return ENOSYS;
     }
+    ev_holds_check();
 
     memset(&msg->o, 0, sizeof(msg->o));
     msg->o.nbytes = out_len;
@@ -980,7 +1037,10 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, iofunc_ocb_t *ocb)
             return EBUSY;
         }
         sim_advance(now);
-        g.starts += (g.hold & SB_HOLD_REARM) != 0;
+        if (g.hold & SB_HOLD_REARM) {
+            g.starts++;
+            ev_add(SB_EV_START_OK, g.hold & ~SB_HOLD_REARM, g.starts, NULL);
+        }
         g.hold &= ~SB_HOLD_REARM;
         sb_log_rt(SLOG2_INFO, "sim re-armed (pid %d)", ctp->info.pid);
     } else {
@@ -1063,6 +1123,9 @@ int main(int argc, char **argv)
     }
     g.standalone = no_boot_hold;
     g.hold = SB_HOLD_REARM | (no_boot_hold ? 0 : SB_HOLD_SAFETY | SB_HOLD_CELL);
+    g.seen_hold = g.hold;
+    sb_ering_init(&g.ring, (uint32_t)(sb_now_ns() ^ ((uint64_t)getpid() << 20)) | 1u);
+    ev_add(SB_EV_DRV_START, g.hold, 0, NULL);
     if (sb_geom_load(&g.geom)) return 1;
     g.t0_ns = g.t_last_ns = sb_now_ns();
     if (dev) {

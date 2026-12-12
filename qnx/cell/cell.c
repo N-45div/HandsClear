@@ -69,6 +69,7 @@ static struct {
         uint32_t pause_ms;
         uint64_t until_ms;
     } guess[SB_ROSTER_MAX];
+    sb_ering_t   ring;              /* the last events, for the diary (common/diarylib.h) */
     char         msg[64];           /* what happened last, for the screen */
     uint32_t     msg_seq;
     char         text[640];
@@ -79,6 +80,20 @@ static struct {
 static uint64_t now_ms(void)
 {
     return sb_now_ns() / 1000000ull;
+}
+
+/* An event for the diary: a fixed-size copy, nothing waits. Nothing here ever
+ * reads it back. */
+static void ev(uint32_t kind, const char *name, uint32_t arg, uint32_t hold)
+{
+    sb_event_t e;
+    memset(&e, 0, sizeof(e));
+    e.kind = kind;
+    e.arg = arg;
+    e.hold = hold;
+    e.ms = now_ms();
+    snprintf(e.name, sizeof(e.name), "%s", name);
+    sb_ering_add(&c.ring, &e);
 }
 
 static void say(int severity, const char *fmt, const char *a, const char *b)
@@ -137,6 +152,7 @@ static int record(void)
                 return -1;
             }
             c.unsaved = 0;
+            ev(SB_EV_SAVE_OK, "", 0, 0);
             sb_log_rt(SLOG2_INFO, "the record is written again");
         }
         return 0;
@@ -177,7 +193,12 @@ static void load(void)
         n = read(fd, buf, sizeof(buf));
         close(fd);
     }
-    if (sb_roster_load(&c.roster, buf, n < 0 ? 0 : (size_t)n) != 0) {
+    int bad = sb_roster_load(&c.roster, buf, n < 0 ? 0 : (size_t)n) != 0;
+    ev(SB_EV_CELL_START, "", c.roster.n, bad ? 0 : 1);
+    for (uint32_t i = 0; i < c.roster.n; i++) {
+        ev(SB_EV_LISTED, c.roster.who[i].name, 0, 0);
+    }
+    if (bad) {
         say(SLOG2_WARNING, "no valid record%s%s: somebody may be inside", "", "");
     } else if (c.roster.n) {
         say(SLOG2_WARNING, "record read back: %s%s still inside", c.roster.who[0].name,
@@ -231,7 +252,11 @@ static void look_for_person(void)
 {
     if (c.camera && sb_cam_person(&c.cam, now_ms()) && sb_roster_seen(&c.roster)) {
         tell_driver();
-        record();
+        if (record() == 0) {
+            ev(SB_EV_MADE_UNKNOWN, SB_UNKNOWN, 0, 0);
+        } else {
+            ev(SB_EV_SAVE_FAILED, SB_UNKNOWN, 3, 0);
+        }
         say(SLOG2_WARNING, "camera: a hand, and nobody signed in%s%s", "", "");
     }
 }
@@ -248,6 +273,11 @@ static int on_tick(message_context_t *ctp, int code, unsigned flags, void *handl
         int cam = sb_cam_now(&c.cam, now);
         if (cam != c.cam_was) {
             sb_log_rt(cam == SB_CAM_CLEAR ? SLOG2_INFO : SLOG2_WARNING, "camera %s", word[cam]);
+            if (cam == SB_CAM_CLEAR) {
+                ev(SB_EV_CAM_CLEAR, "", 0, 0);
+            } else {
+                ev(SB_EV_CAM_VETO, "", (uint32_t)cam == SB_CAM_SILENT ? 0 : (uint32_t)cam, 0);
+            }
             c.cam_was = cam;
         }
         look_for_person();
@@ -340,6 +370,7 @@ static int request(resmgr_context_t *ctp, const char *line)
         c.roster = next;
         tell_driver();
         if (record() != 0) {
+            ev(SB_EV_SAVE_FAILED, name, 1, 0);
             say(SLOG2_ERROR, "%s is inside, but the record cannot be written%s", name, "");
             return EIO;
         }
@@ -350,12 +381,16 @@ static int request(resmgr_context_t *ctp, const char *line)
              * failed: the disk can already say "gone". Put back what we know,
              * or say that we cannot. */
             record();
+            ev(SB_EV_SAVE_FAILED, name, 2, 0);
             say(SLOG2_ERROR, "%s stays inside: the record cannot be written%s", name, "");
             return EIO;
         }
         c.roster = next;
         tell_driver();
     }
+    /* Only now, with the record on the disk. */
+    ev(!strcmp(verb, "out") ? SB_EV_SIGNED_OUT : !strcmp(verb, "override") ? SB_EV_OVERRIDE :
+       SB_EV_SIGNED_IN, name, c.roster.n, 0);
     say(!strcmp(verb, "override") ? SLOG2_WARNING : SLOG2_INFO, "%s %s", name,
         !strcmp(verb, "out") ? "signed out" :
         !strcmp(verb, "override") ? "removed by override" : "is inside");
@@ -452,6 +487,32 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, iofunc_ocb_t *ocb)
     return _RESMGR_NPARTS(1);
 }
 
+/* The diary's question: the keeper's last events. Read only: it copies the
+ * ring and changes nothing, and only a handle that could open the list gets here. */
+static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
+{
+    int status = iofunc_devctl_default(ctp, msg, ocb);
+    if (status != _RESMGR_DEFAULT) {
+        return status;
+    }
+    if ((int)msg->i.dcmd != DCMD_SB_EVENTS || ocb->attr == &cam_attr) {
+        return ENOSYS;
+    }
+    size_t got = (size_t)ctp->info.msglen > sizeof(msg->i)
+               ? (size_t)ctp->info.msglen - sizeof(msg->i) : 0;
+    if (msg->i.nbytes < sizeof(sb_events_req_t) || got < sizeof(sb_events_req_t)) {
+        return EINVAL;
+    }
+    sb_events_req_t req;
+    sb_events_rep_t rep;
+    memcpy(&req, _DEVCTL_DATA(msg->i), sizeof(req));
+    sb_ering_read(&c.ring, &req, &rep);
+    memset(&msg->o, 0, sizeof(msg->o));
+    msg->o.nbytes = sizeof(rep);
+    memcpy(_DEVCTL_DATA(msg->o), &rep, sizeof(rep));
+    return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + sizeof(rep));
+}
+
 static int io_close_ocb(resmgr_context_t *ctp, void *reserved, iofunc_ocb_t *ocb)
 {
     if (c.text_ocb == ocb) {
@@ -510,6 +571,7 @@ int main(int argc, char **argv)
     }
     sb_log_init("cell");
     sb_thread_name("cell");
+    sb_ering_init(&c.ring, (uint32_t)(sb_now_ns() ^ ((uint64_t)getpid() << 20)) | 1u);
     load();
 
     dispatch_t *dpp = dispatch_create_channel(-1, DISPATCH_FLAG_NOLOCK);
@@ -523,6 +585,7 @@ int main(int argc, char **argv)
     iof.read64 = io_read;
     iof.write = io_write;
     iof.write64 = io_write;
+    iof.devctl = io_devctl;
     iof.close_ocb = io_close_ocb;
 
     /* One cell keeper: a second one would be refused by the driver anyway. */
