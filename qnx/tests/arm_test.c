@@ -61,7 +61,7 @@ int main(int argc, char **argv)
 
     /* Run against a freshly started sim driver without the monitor. */
     CHECK(!strcmp(argv[1], "rules") && !st.ctl_pid && !st.safety_pid);
-    uint32_t boot = SB_HOLD_SAFETY | SB_HOLD_REARM;
+    uint32_t boot = SB_HOLD_SAFETY | SB_HOLD_REARM | SB_HOLD_CELL;
     CHECK(st.hold == boot);
     sb_arm_xchg_t x = { 0 };
     x.cmd.cmd = st.meas;
@@ -84,6 +84,19 @@ int main(int argc, char **argv)
 
     uint32_t mask = 0;
     CHECK(devctl(fd, DCMD_SB_ALIVE, &mask, sizeof(mask), NULL) == EOK && mask == boot);
+    /* A second connection can be neither the monitor nor the cell keeper. */
+    int other = open(SB_ARM_PATH, O_RDWR);
+    uint32_t none = 0, all = SB_HOLD_CELL, safety = SB_HOLD_SAFETY, stop = SB_HOLD_ESTOP;
+    CHECK(other >= 0 && devctl(other, DCMD_SB_ALIVE, &mask, sizeof(mask), NULL) == EBUSY);
+    CHECK(devctl(other, DCMD_SB_RELEASE, &safety, sizeof(safety), NULL) == EPERM);
+    CHECK(ctl(DCMD_SB_RELEASE, SB_HOLD_CELL) == EINVAL);
+    CHECK(devctl(fd, DCMD_SB_CELL, &stop, sizeof(stop), NULL) == EINVAL);
+    CHECK(devctl(fd, DCMD_SB_CELL, &all, sizeof(all), NULL) == EOK);
+    CHECK(devctl(other, DCMD_SB_CELL, &none, sizeof(none), NULL) == EBUSY);
+    CHECK(state(&st) == EOK && st.hold == boot);
+    CHECK(devctl(fd, DCMD_SB_CELL, &none, sizeof(none), NULL) == EOK);
+    CHECK(state(&st) == EOK && st.hold == (SB_HOLD_SAFETY | SB_HOLD_REARM));
+    close(other);
     CHECK(ctl(DCMD_SB_RELEASE, SB_HOLD_SAFETY) == EOK);
     CHECK(put("rearm\n", 6) == EBUSY);
     x.cmd.cmd = st.meas;
@@ -96,6 +109,14 @@ int main(int argc, char **argv)
     CHECK(ctl(DCMD_SB_RELEASE, SB_HOLD_ESTOP) == EOK && put("rearm", 5) == EOK);
     CHECK(ctl(DCMD_SB_HOLD, SB_HOLD_REARM) == EOK);
     CHECK(state(&st) == EOK && st.hold == SB_HOLD_REARM);
+
+    /* A cell keeper that goes silent while still connected. */
+    CHECK(put("rearm", 5) == EOK);
+    for (int i = 0; i < 8; i++) {
+        usleep(50000);
+        CHECK(devctl(fd, DCMD_SB_ALIVE, &mask, sizeof(mask), NULL) == EOK);
+    }
+    CHECK(mask == (SB_HOLD_CELL | SB_HOLD_REARM));
 
     volatile uint32_t seq = UINT32_MAX;
     sb_seq_write_begin(&seq);

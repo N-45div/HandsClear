@@ -191,10 +191,10 @@ static void handle_cmd(char *line)
     } else if (!strcmp(word, "estop")) {
         uint32_t mask = SB_HOLD_ESTOP;
         arm_request(DCMD_SB_HOLD, &mask, sizeof(mask));
-    } else if (!strcmp(line, "resume")) {
+    } else if (!strcmp(word, "resume")) {
         uint32_t mask = SB_HOLD_ESTOP;
         arm_request(DCMD_SB_RELEASE, &mask, sizeof(mask));
-    } else if (!strcmp(line, "rearm")) {
+    } else if (!strcmp(word, "rearm")) {
         arm_request(0, "rearm", 5);
     } else if (!strcmp(word, "crash")) {
         pid_t pid = controller();

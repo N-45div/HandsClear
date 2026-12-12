@@ -43,6 +43,7 @@
 #define SB_HEALTHY_BEATS  50
 #define ALIVE_NS          50000000ull
 #define HUNG_NS           1000000000ull
+#define RESPAWN_NS   100000000ull   /* a controller that exits at once must not spin us */
 #define STARTUP_NS        12000000000ull
 
 extern char **environ;
@@ -361,6 +362,7 @@ int main(int argc, char **argv)
             if (done == child && (WIFEXITED(status) || WIFSIGNALED(status))) {
                 fault("controller exited", now);
                 child = -1;
+                retry_at = now + RESPAWN_NS;
                 hb_scoid = -1;
                 last_hb_ns = 0;
                 mw_reset();

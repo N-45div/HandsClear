@@ -82,6 +82,7 @@ static struct {
     uint64_t    t_last_ns;
     uint64_t    alive_ns;
     int         standalone;
+    const void *monitor;     /* connection of the safety monitor, or NULL */
     const void *cell;        /* connection of the cell keeper, or NULL */
     pid_t       cell_pid;
     uint64_t    cell_ns;     /* when it last spoke */
@@ -214,6 +215,7 @@ static struct {
      * clumps, and the re-arm gesture must see each one in order. */
     sbp_status_t q[16];
     unsigned qn;
+    int      flush;          /* a hold was set: frames from before it never count */
     sb_rearm_t rearm;
     int      b_down;         /* start button in the last frame looked at */
     int      pressing;       /* ignore the sticks until B is up and centred again */
@@ -276,12 +278,17 @@ static void hold_arm(uint32_t mask)
     if (!mask) {
         return;
     }
-    g.hold |= mask | SB_HOLD_REARM;
-    g.cmd = g.meas;
     sb_lease_hold(&g.lease, mask & SB_HOLD_SAFETY);
+    mask |= SB_HOLD_REARM;
+    if ((g.hold & mask) == mask) {
+        return;      /* repeating a hold must not flood the line or the gesture */
+    }
+    g.hold |= mask;
+    g.cmd = g.meas;
     if (g.backend == SB_BACKEND_SERIAL) {
         ser_send("H");
         sb_rearm_reset(&ser.rearm);
+        ser.flush = 1;
         ser.grip = g.meas.grip;
     }
 }
@@ -444,6 +451,10 @@ static void ser_update(uint64_t now, int exchange)
     if (ser.pending || (bh & ~g.board_hold)) {
         hold_arm(SB_HOLD_REARM);
         ser.qn = 0;             /* frames from before the fault never count */
+    }
+    if (ser.flush) {
+        ser.qn = 0;
+        ser.flush = 0;
     }
     ser.pending = 0;
     if (bh != g.board_hold) {
@@ -643,6 +654,13 @@ static int io_close_ocb(resmgr_context_t *ctp, void *reserved, iofunc_ocb_t *ocb
     if (g.status_ocb == ocb) {
         g.status_ocb = NULL;
     }
+    if (g.monitor == ocb) {
+        g.monitor = NULL;
+        g.alive_ns = 0;
+        if (!(lost & SB_LEASE_SAFETY_LOST)) {
+            hold_arm(SB_HOLD_SAFETY);
+        }
+    }
     if (g.cell == ocb) {
         g.cell = NULL;
         hold_arm(SB_HOLD_CELL);
@@ -719,6 +737,10 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
         if (!(ocb->ioflag & _IO_FLAG_WR)) {
             return EBADF;
         }
+        if (g.monitor && g.monitor != ocb) {
+            return EBUSY;       /* nobody else can check in for it */
+        }
+        g.monitor = ocb;
         check_monitor(now);     /* A late check-in cannot hide a missed one. */
         g.alive_ns = now;
         g.standalone = 0;
@@ -779,6 +801,9 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
         status = check_mask(mask, dcmd == DCMD_SB_RELEASE);
         if (status != EOK) {
             return status;
+        }
+        if (dcmd == DCMD_SB_RELEASE && (mask & SB_HOLD_SAFETY) && g.monitor != ocb) {
+            return EPERM;       /* only the connection that checks in */
         }
         uint32_t before = g.hold;
         if (dcmd == DCMD_SB_HOLD) {
