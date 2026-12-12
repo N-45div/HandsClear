@@ -152,6 +152,28 @@ bg $B/cell -N -f $R; sleep 0.5
 check "killed before it could write: unknown"      inside "1 unknown"
 cell override unknown
 
+echo "== the new record takes its name, then the directory cannot be synced"
+# A keeper with its own user in a directory it may write and search but not
+# read: the rename works and the sync of the directory does not.
+S=$D/celltest-dir
+rm -rf $S; mkdir $S; chown 204:204 $S
+die cell; gone /dev/cell
+bg $B/cell -N -f $S/roster -U 204:204; sleep 0.5
+cell override unknown
+cell in sam 1470
+check "sam is inside, written"                     inside "1 sam"
+chmod 300 $S
+cell out sam 1470
+check "he stays inside: the record may not say he left" inside "1 sam"
+check "  held"                                     settle $((PEOPLE + REARM))
+check "  the record is reported as not written"    grep -q CANNOT /dev/cell
+die cell; gone /dev/cell; chmod 700 $S
+bg $B/cell -N -f $S/roster -U 204:204; sleep 0.5
+check "restarted: sam is not forgotten"            no inside "0"
+die cell; gone /dev/cell; rm -rf $S
+bg $B/cell -N -f $R; sleep 0.5
+cell override unknown
+
 echo "== carrying a block when the controller dies"
 check "start"                                      go
 i=0

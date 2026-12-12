@@ -128,8 +128,15 @@ static int record(void)
 {
     if (save(&c.roster) == 0) {
         if (c.unsaved) {
+            /* Recovered only when the note is gone: with it a restart would
+             * throw away what was just written. */
+            if (shm_unlink(UNSAVED) != 0 && errno != ENOENT) {
+                sb_log_rt(SLOG2_ERROR, "the record is written, but the note cannot be removed");
+                c.retry_ms = now_ms() + RETRY_MS;
+                errno = EIO;
+                return -1;
+            }
             c.unsaved = 0;
-            shm_unlink(UNSAVED);
             sb_log_rt(SLOG2_INFO, "the record is written again");
         }
         return 0;
@@ -333,16 +340,18 @@ static int request(resmgr_context_t *ctp, const char *line)
         c.roster = next;
         tell_driver();
         if (record() != 0) {
-            int e = errno;
             say(SLOG2_ERROR, "%s is inside, but the record cannot be written%s", name, "");
-            return e;
+            return EIO;
         }
     } else {
         /* Going out: the person is inside until the record says otherwise. */
         if (save(&next) != 0) {
-            int e = errno;
+            /* The new name may have been taken before the directory sync
+             * failed: the disk can already say "gone". Put back what we know,
+             * or say that we cannot. */
+            record();
             say(SLOG2_ERROR, "%s stays inside: the record cannot be written%s", name, "");
-            return e ? e : EIO;
+            return EIO;
         }
         c.roster = next;
         tell_driver();
@@ -533,7 +542,10 @@ int main(int argc, char **argv)
     if (save(&c.roster) != 0) {
         return fatal(c.file);
     }
-    shm_unlink(UNSAVED);
+    if (shm_unlink(UNSAVED) != 0 && errno != ENOENT) {
+        c.unsaved = 1;              /* the tick tries again */
+        sb_log_rt(SLOG2_ERROR, "the note of an unsaved record cannot be removed");
+    }
 
     int code = pulse_attach(dpp, MSG_FLAG_ALLOC_PULSE, 0, on_tick, NULL);
     int coid = message_connect(dpp, MSG_FLAG_SIDE_CHANNEL);
