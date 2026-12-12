@@ -17,6 +17,8 @@ numbers that do not fit.
   only way to cut servo power.
 - A stopped arm is held where it is. It is not limp. Do not push it.
 - Keep your hands and the cables out of the arm's path. Never reach in while it is powered.
+  One exception: with the stop switch open you may push the support (a box or books) under
+  the forearm, from the side. No finger between the support and the arm.
 - The stop switch is a normally closed switch between GPIO40 and GND. Wire it
   before the first power-on. A jumper is not a stop switch while the servos
   have power. Use a jumper only on a bench with no servo power.
@@ -25,8 +27,8 @@ numbers that do not fit.
   support, press the reset button on the board, then park (step 4). Servo power
   can be lost without the board noticing. The park tool refuses while the board
   still has its old pose, and that is on purpose.
-- Never press the reset button with a block in the jaws, or without the support
-  under the arm. The servo signals stop and the arm falls.
+- Never press the reset button of the board while the adapter is plugged in. The servo
+  signals stop and the arm falls.
 - The arm has no position sensors. If a joint is stuck, slips or stalls, nothing
   tells you. So the jaws can open above the table. Use light blocks only.
   Watch the arm with your own eyes.
@@ -159,10 +161,11 @@ by eye. Mark that as closed. Never put the block in the jaws here.
 If the board stops (stop switch, lost link), calibration stops and says so. Nothing is saved.
 Pull the plug, find the cause, then do the steps of step 4 again, and start over.
 
-Mark the limits with a margin. Pull every limit about five degrees inward afterwards.
+Mark every limit about five degrees before the joint really has to stop. Do not change
+the numbers by hand afterwards.
 The marked angles are saved in `arm_calib.json` when the gripper is done.
-Then the tool asks you to do three things in this order: put a support under the arm,
-open the stop switch, pull the plug of the adapter. Only then type `MEASURE`.
+Then the tool asks you to do three things in this order: open the stop switch, put the
+support under the forearm, pull the plug of the adapter. Only then type `MEASURE`.
 It asks three lengths in mm: table to the shoulder shaft, shoulder shaft to
 elbow shaft, elbow shaft to the middle between the jaws. Measure with the adapter out.
 The lengths are added to the file.
@@ -304,23 +307,38 @@ stay exactly where it was, jaws as they were.
    it does not simply go on: it goes up first, then across to the nearer place, and so on, as in step 8.
 5. **Controller.** `ssh root@172.31.1.246 'slay -f armctl'`. It stops, restarts by itself,
    and stays stopped until B is pressed. It forgets its step and goes up first (step 8).
-6. **A board reset.** The arm is on its support and has no block. Press the reset button on the board.
-   All servo signals stop, and the arm may sag. This is the reason for the rules above.
-   Pull the plug, then park again (step 4) before you go on.
+
+The reset button of the board is not a stop, and there is nothing to test: the servos lose their
+signal and the arm falls.
 
 `cat /dev/surgarm` always says why the arm is stopped and how many presses of B were refused.
 
 ## 10. Turn the camera on
 
-Only after every stop test passed. Start the stack again, without `CELL_ARGS="-N"`, as in
-[build.md](build.md#the-camera-ai): `CELL_ARGS=" "`, the two markers, and the detector.
+Only after every stop test passed. Start the stack again in WSL, now without `CELL_ARGS`:
+with the real arm, needing the camera is the default.
+
+```
+ssh root@172.31.1.246 'DEVARM_ARGS="-s /dev/ser2" SAFETY_ARGS="-w 40000 -m 64" /data/surgbot/surgbot-start.sh'
+```
+
+Put up the two markers and start the cell screen and the detector, as in
+[build.md](build.md#the-camera-ai).
 The arm is held until the camera says the cell is clear. Press B. Cover the camera: the arm must stop.
 
 ## 11. The first block
 
-A light block only. A stall is not noticed, so the jaws can open above the table. Put the block at
-place 1, jaws open, and watch one whole round at `SPEED` 20. Never press the reset button of the board
-with a block in the jaws. You may repeat the stop tests 1 to 5 with the block, one by one, but not test 6.
+A light block only. A stall is not noticed, so the jaws can open above the table.
+
+1. Let the arm run without a block. Wait until the jaws have opened at a place and the arm has gone up again
+   over that place. Then open the stop switch. The jaws now hang open above the place.
+2. Push the block to that place with a ruler, from the side. Not with your fingers: the arm has power.
+3. Take the ruler out. Close the stop switch. Press B, wait a little, press B again. The arm goes down
+   with open jaws and picks the block up.
+4. Watch one whole round at `SPEED` 20. Then you may repeat the stop tests with the block, one by one.
+
+Before you start the stack again or park, take the block away: after a fresh start the arm first
+goes down with half closed jaws, and a block standing there would be hit.
 
 ## When it does not work
 
@@ -345,8 +363,8 @@ with a block in the jaws. You may repeat the stop tests 1 to 5 with the block, o
 ## 12. Cutting power
 
 1. First, open the stop switch. The arm keeps its pose.
-2. If it must not stay powered, make sure the arm rests on a support. Hands away from the arm. Then pull the plug of
-   the 5 V servo adapter. The arm goes limp and falls onto the support. Do not catch it.
+2. If it must not stay powered, push the support under the forearm. Hands away from the arm. Then pull the plug of
+   the 5 V servo adapter. The arm goes limp and rests on the support. Do not catch it.
 3. Never pull only the USB cable. The board then sends no signal and the servos may twitch.
 4. After any power cut, or any doubt: adapter out, arm on its support, reset button on the board, then park (step 4).
 

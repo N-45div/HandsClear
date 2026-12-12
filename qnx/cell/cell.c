@@ -423,7 +423,7 @@ static int request(resmgr_context_t *ctp, const char *line)
             return EIO;
         }
         if (saved == SB_SAVE_LATE) {
-            sb_log_rt(SLOG2_WARNING, "out is written, the last directory sync failed: if that is lost, he is back on the list");
+            sb_log_rt(SLOG2_WARNING, "out is written, the last directory sync failed: if that is lost, the name is back on the list");
         }
         c.roster = next;
         tell_driver();

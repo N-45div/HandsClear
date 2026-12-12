@@ -226,7 +226,10 @@ check "a malformed id is refused"                  inside "0"
 echo "== carrying a block when the controller dies"
 check "start"                                      go
 i=0
-while sample && [ "${pose##* }" != 1 ] && [ $i -lt 400 ]; do sleep 0.02; i=$((i + 1)); done
+while sample && [ $i -lt 400 ]; do
+    case "${pose##* }" in 1|0.99*) break ;; esac       # closed: it may print 0.9999998
+    sleep 0.02; i=$((i + 1))
+done
 sleep 1
 die armctl
 check "held, new controller"                       settle $REARM

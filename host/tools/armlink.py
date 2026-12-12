@@ -574,9 +574,9 @@ def calibrate(a, b):
         json.dump(cal, f, indent=2)
     print("\nheld. The marked angles are saved in %s." % out)
     print("The three lengths need a ruler, so the arm must not be powered. Do this in order:")
-    print("  1. Put a support under the arm, for example a box under the forearm.")
-    print("     It will fall onto it when the power goes. Do not catch it.")
-    print("  2. Open the stop switch.")
+    print("  1. Open the stop switch.")
+    print("  2. Push a support under the forearm from the side, for example a box. No finger")
+    print("     between the two: the arm comes down on it when the power goes. Do not catch it.")
     print("  3. Pull the plug of the 5 V servo adapter.")
     while input("Type MEASURE when all three are done: ").strip() != "MEASURE":
         pass
