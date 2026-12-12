@@ -164,7 +164,7 @@ class Judge:
         return "clear", "no hand", hands, corners
 
 
-def draw(frame, word, why, hands, corners):
+def draw(frame, word, hands, corners):
     h, w = frame.shape[:2]
     color = COLORS[word]
     for c in corners:
@@ -176,8 +176,6 @@ def draw(frame, word, why, hands, corners):
             cv2.circle(frame, (int(x), int(y)), 7, (255, 255, 255), -1)
             cv2.circle(frame, (int(x), int(y)), 7, color, 3)
     cv2.rectangle(frame, (0, 0), (w - 1, h - 1), color, 12)
-    cv2.rectangle(frame, (0, 0), (w, 56), color, -1)
-    cv2.putText(frame, f"{word.upper()}: {why}", (18, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (255, 255, 255), 2, cv2.LINE_AA)
     return frame
 
 
@@ -227,7 +225,7 @@ def main():
             print(time.strftime("%H:%M:%S"), "talking to the cell" if ok else "cannot reach the cell", flush=True)
             contact = ok
         if not a.no_send:
-            picture = cv2.resize(draw(frame.copy(), word, why, hands, corners), (960, 540))
+            picture = cv2.resize(draw(frame.copy(), word, hands, corners), (960, 540))
             request(a.server, "POST", "/frame", cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes())
 
 
