@@ -30,6 +30,7 @@ import os
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -38,9 +39,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL = os.path.join(HERE, "palm_detection_mediapipe_2023feb.onnx")
 SIDE = 192                       # the model looks at 192 x 192 pixels
 MARKERS = (0, 1)                 # DICT_4X4_50, at two far corners of the cell
-FROZEN_AFTER = 10                # identical pictures in a row
+FROZEN_AFTER = 4                 # identical pictures in a row
 DICT = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
 COLORS = {"clear": (74, 119, 20), "hand": (31, 32, 200), "blind": (5, 150, 220)}
+
+
+# OpenCV takes every core by default and then waits for the slowest one, which on
+# a busy laptop made a round late enough to count as silence.
+cv2.setNumThreads(4)
 
 
 class Camera:
@@ -85,11 +91,13 @@ class Camera:
 
 
 class Palms:
-    """The palm detector, run on two overlapping squares that cover the whole
-    picture, so that a hand far from the camera is not too small to find."""
+    """The palm detector, run on two overlapping squares, so that a hand far from
+    the camera is not too small to find, and on the whole picture, so that a
+    near one is not cut in two where the squares meet."""
 
-    def __init__(self, threshold):
-        self.net = cv2.dnn.readNet(MODEL)
+    def __init__(self, threshold, pool):
+        self.nets = [cv2.dnn.readNet(MODEL) for _ in range(3)]      # one per square, they run together
+        self.pool = pool
         self.threshold = threshold
         grid = []
         for cells, per_cell in ((24, 2), (12, 6)):       # the model's fixed anchors
@@ -98,14 +106,14 @@ class Palms:
                     grid += [((x + 0.5) / cells, (y + 0.5) / cells)] * per_cell
         self.anchors = np.array(grid, np.float32)
 
-    def _square(self, part, dx, dy):
+    def _square(self, net, part, dx, dy):
         h, w = part.shape[:2]
         side = max(h, w)
         top, left = (side - h) // 2, (side - w) // 2
         full = cv2.copyMakeBorder(part, top, side - h - top, left, side - w - left, cv2.BORDER_CONSTANT)
         rgb = cv2.cvtColor(cv2.resize(full, (SIDE, SIDE), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
-        self.net.setInput((rgb.astype(np.float32) / 255)[None])
-        out = self.net.forward(self.net.getUnconnectedOutLayersNames())
+        net.setInput((rgb.astype(np.float32) / 255)[None])
+        out = net.forward(net.getUnconnectedOutLayersNames())
         boxes, scores = (out[0], out[1]) if out[0].shape[-1] == 18 else (out[1], out[0])
         score = 1 / (1 + np.exp(-np.clip(scores.reshape(-1), -50, 50)))
         boxes = boxes.reshape(-1, 18)
@@ -120,12 +128,11 @@ class Palms:
 
     def find(self, frame):
         h, w = frame.shape[:2]
-        found = []
+        squares = [(frame, 0, 0)]
         if h < w <= 2 * h:
-            for x in (0, w - h):
-                found += self._square(frame[:, x:x + h], x, 0)
-        else:
-            found = self._square(frame, 0, 0)
+            squares += [(frame[:, x:x + h], x, 0) for x in (0, w - h)]
+        jobs = [self.pool.submit(self._square, net, *sq) for net, sq in zip(self.nets, squares)]
+        found = [f for job in jobs for f in job.result()]
         if not found:
             return []
         boxes = [[float(v) for v in (*f[1], *f[2])] for f in found]
@@ -137,9 +144,15 @@ class Judge:
     """One picture in, one word out."""
 
     def __init__(self, confidence):
-        self.palms = Palms(confidence)
+        self.pool = ThreadPoolExecutor(4)
+        self.palms = Palms(confidence, self.pool)
         self.markers = cv2.aruco.ArucoDetector(DICT)
         self.before, self.same = None, 0
+
+    def _find_markers(self, frame):
+        half = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        corners, ids, _ = self.markers.detectMarkers(half)
+        return [c * 2 for c in corners], set() if ids is None else {int(i) for i in ids.flatten()}
 
     def look(self, frame):
         """Returns (word, why, hands, marker corners)."""
@@ -147,11 +160,9 @@ class Judge:
         self.same = self.same + 1 if self.before is not None and np.array_equal(small, self.before) else 0
         self.before = small
 
-        half = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
-        corners, ids, _ = self.markers.detectMarkers(half)
-        corners = [c * 2 for c in corners]
-        seen = set() if ids is None else {int(i) for i in ids.flatten()}
+        looking = self.pool.submit(self._find_markers, frame)
         hands = self.palms.find(frame)
+        corners, seen = looking.result()
 
         # A hand is reported even when a marker is hidden: it says more.
         if hands:
@@ -179,6 +190,29 @@ def draw(frame, word, hands, corners):
     return frame
 
 
+class Preview:
+    """Sends the marked-up picture to the cell screen, newest only, from its own
+    thread: a slow screen must not delay a report."""
+
+    def __init__(self, server):
+        self.server, self.cond, self.todo = server, threading.Condition(), None
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def show(self, *what):
+        with self.cond:
+            self.todo = what
+            self.cond.notify()
+
+    def _run(self):
+        while True:
+            with self.cond:
+                self.cond.wait_for(lambda: self.todo)
+                (frame, word, hands, corners), self.todo = self.todo, None
+            picture = cv2.resize(draw(frame.copy(), word, hands, corners), (960, 540))
+            request(self.server, "POST", "/frame",
+                    cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes())
+
+
 def request(server, method, path, body=None):
     conn = http.client.HTTPConnection(server, timeout=0.5)
     try:
@@ -190,6 +224,45 @@ def request(server, method, path, body=None):
         return None
     finally:
         conn.close()
+
+
+class Watch:
+    """Looks at the cell, round after round, and reports what it saw."""
+
+    def __init__(self, a):
+        self.a, self.cam, self.judge = a, Camera(a.source), Judge(a.confidence)
+        self.preview = None if a.no_send else Preview(a.server)
+        self.said = self.contact = self.sent = None
+        self.gap, self.reports = 0, 0
+
+    def run(self):
+        while not self.cam.ended:
+            stamp = b"0" if self.preview is None else request(self.a.server, "GET", "/now")   # before the picture
+            frame = self.cam.after(self.cam.count)
+            if frame is None:
+                continue            # no picture: QNX hears nothing, and that is a veto
+            word, why, hands, corners = self.judge.look(frame)
+            ok = True
+            if self.preview:
+                ok = stamp is not None and request(
+                    self.a.server, "POST", "/camera", f"{word} {int(stamp)}") is not None
+                self.preview.show(frame, word, hands, corners)
+            self._note(word, why, ok)
+        print(f"{self.reports} reports, longest time between two: {1000 * self.gap:.0f} ms")
+
+    def _note(self, word, why, ok):
+        now = time.monotonic()
+        if ok:
+            self.reports += 1
+            if self.sent:
+                self.gap = max(self.gap, now - self.sent)
+            self.sent = now
+        if (word, why) != self.said:
+            print(time.strftime("%H:%M:%S"), word, "-", why, flush=True)
+            self.said = (word, why)
+        if ok != self.contact and self.preview:
+            print(time.strftime("%H:%M:%S"), "talking to the cell" if ok else "cannot reach the cell", flush=True)
+            self.contact = ok
 
 
 def main():
@@ -207,26 +280,7 @@ def main():
         cv2.imwrite(a.markers, np.hstack(tiles))
         print(f"{a.markers}: cut them apart, keep the white border, put them at two far corners of the cell")
         return
-    judge, cam = Judge(a.confidence), Camera(a.source)
-    said, contact = None, None
-    while not cam.ended:
-        stamp = b"0" if a.no_send else request(a.server, "GET", "/now")     # before the picture
-        frame = cam.after(cam.count)
-        if frame is None:
-            continue                # no picture: QNX hears nothing, and that is a veto
-        word, why, hands, corners = judge.look(frame)
-        ok = True
-        if not a.no_send:
-            ok = stamp is not None and request(a.server, "POST", "/camera", f"{word} {int(stamp)}") is not None
-        if (word, why) != said:
-            print(time.strftime("%H:%M:%S"), word, "-", why, flush=True)
-            said = (word, why)
-        if ok != contact and not a.no_send:
-            print(time.strftime("%H:%M:%S"), "talking to the cell" if ok else "cannot reach the cell", flush=True)
-            contact = ok
-        if not a.no_send:
-            picture = cv2.resize(draw(frame.copy(), word, hands, corners), (960, 540))
-            request(a.server, "POST", "/frame", cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes())
+    Watch(a).run()
 
 
 if __name__ == "__main__":
