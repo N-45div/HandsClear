@@ -24,4 +24,4 @@ ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "mkdir -p /data/surgbot/bin /data/surgbot/lo
 scp -q "${SSH_OPTS[@]}" "$ROOT/qnx/build/$ARCH/"* "root@$QNX_IP:/data/surgbot/bin/"
 scp -q "${SSH_OPTS[@]}" "$ROOT"/qnx/scripts/surgbot-*.sh "root@$QNX_IP:/data/surgbot/"
 ssh "${SSH_OPTS[@]}" "root@$QNX_IP" \
-    "chmod +x /data/surgbot/*.sh /data/surgbot/bin/* && sync && HOST_IP=$HOST_IP /data/surgbot/surgbot-start.sh"
+    "cp /data/surgbot/surgbot-supervisor.sh /data/surgbot/supervisor && chmod +x /data/surgbot/*.sh /data/surgbot/supervisor /data/surgbot/bin/* && sync && HOST_IP=$HOST_IP /data/surgbot/surgbot-start.sh"

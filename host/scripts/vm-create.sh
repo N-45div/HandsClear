@@ -47,6 +47,7 @@ if [ "${SECURE:-0}" = 1 ]; then
     qcc -Vgcc_ntox86_64 -O2 -Wall -Wextra -std=gnu11 -o local/surgbot/sbprobe \
         "$IMG/sbprobe.c" -lsecpol -lsocket
     cp "$IMG/check.sh" local/surgbot/check.sh
+    cp "$REPO/qnx/scripts/surgbot-supervisor.sh" local/surgbot/supervisor
 
     # The policy is two files: the base system (generated) and SurgBot (ours).
     # In learning mode it is the starting point: the generated file then

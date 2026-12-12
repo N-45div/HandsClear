@@ -15,6 +15,8 @@
 # The access check and its probe (qnx/image/check.sh, sbprobe.c).
 [perms=555] sbprobe=local/surgbot/sbprobe
 [perms=555] surgbot-check.sh=local/surgbot/check.sh
+# Typed at the controller to take "unknown" off the list (qnx/scripts/surgbot-supervisor.sh).
+[perms=555] supervisor=local/surgbot/supervisor
 
 # Run once by SLM before the stack: create the shared memory object with a
 # fixed owner and mode, so that it does not depend on which process is first.
