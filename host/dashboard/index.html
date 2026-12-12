@@ -124,7 +124,7 @@ function watch(d) {                      // turn changes into plain sentences
   if (!p) return;
   const n = x => x.cell ? x.cell.last.split(" ")[0] : null;
   if (d.cell && p.cell && n(d) !== n(p)) { const m = d.cell.last.split(" ").slice(1).join(" "); log(m, /refused|hand|cannot/.test(m)); }
-  if (d.cell && !p.cell) log("Cell keeper is back. " + (names(d.cell).length ? `It remembers: ${list(names(d.cell))}.` : "Nobody inside."));
+  if (d.cell && !p.cell) log("Cell keeper is back. " + (names(d.cell).length ? `It remembers: ${list(names(d.cell))}.` : "Nobody signed in."));
   if (!d.cell && p.cell) log("Cell keeper died. The arm is held.", true);
   if (!c.driver && p.ctl.driver) log("Arm driver died. The arm is held.", true);
   if (c.driver && !p.ctl.driver) log("Arm driver is back, still held.");
@@ -146,10 +146,10 @@ function show(d) {
   const c = d.ctl, h = c.driver ? c.hold : 255, who = names(d.cell), other = h & ~REARM;
   document.body.className = h === 0 ? "go" : other ? "stop" : "wait";
   $("state").textContent = h === 0 ? "Working" : other ? (performance.now() < flashUntil ? "Start refused" : "Locked") : "Waiting for start";
-  $("why").textContent = h === 0 ? "Nobody inside. Keep out, or it stops." : other ? reason(d) : "Clear. Somebody outside has to press start.";
+  $("why").textContent = h === 0 ? "Nobody signed in. Keep out, or it stops." : other ? reason(d) : "Clear. Somebody outside has to press start.";
   $("shackle").setAttribute("d", h === 0 ? "M8 11V7a4 4 0 0 1 7.6-1.8" : "M8 11V7a4 4 0 0 1 8 0v4");
 
-  lock("people", d.cell && !who.length, !d.cell ? "Not answering: counts as occupied" : who.length ? `${who.length} inside` : "Nobody inside");
+  lock("people", d.cell && !who.length, !d.cell ? "Not answering: counts as occupied" : who.length ? `${who.length} inside` : "Nobody signed in");
   const key = who.join();
   if ($("tags").dataset.key !== key) {
     $("tags").dataset.key = key;

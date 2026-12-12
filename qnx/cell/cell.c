@@ -176,7 +176,7 @@ static void load(void)
         say(SLOG2_WARNING, "record read back: %s%s still inside", c.roster.who[0].name,
             c.roster.n > 1 ? " and others" : "");
     } else {
-        say(SLOG2_INFO, "record read back: nobody inside%s%s", "", "");
+        say(SLOG2_INFO, "record read back: nobody signed in%s%s", "", "");
     }
 }
 

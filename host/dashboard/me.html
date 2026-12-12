@@ -44,7 +44,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid #2f7de1; outline-
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-let at = 0, who = null, seq = null, asked = null;      // asked: {verb, name, seq, until}
+let at = 0, who = null, locked = false, seq = null, asked = null;      // asked: {verb, name, seq, until}
 $("name").value = localStorage.getItem("name") || "";
 $("f").addEventListener("submit", async e => {
   e.preventDefault();
@@ -58,14 +58,17 @@ $("f").addEventListener("submit", async e => {
   try { if (!(await fetch("/people", { method: "POST", body: `${verb} ${name} ${code}` })).ok) fail("Check the name and the code."); }
   catch { fail("No connection."); }
 });
-// Only the list itself says who is inside. No answer is never a yes.
+// "Signed in" takes three things: the name is on the list, the list is written
+// down, and the arm's driver itself says it is held for people. No answer is
+// never a yes.
 function fail(why) {
   const stay = asked && asked.verb === "in" ? " You are NOT signed in. Stay out and try again." : " You are still on the list.";
   asked = null; $("answer").textContent = why + stay;
 }
 function judge(last) {
   if (!asked) return;
-  if (who.includes(asked.name) === (asked.verb === "in")) {
+  const on = who.includes(asked.name);
+  if (asked.verb === "in" ? on && locked : !on) {
     $("answer").textContent = asked.verb === "in" ? "You are signed in. The arm is locked." : "You are signed out."; asked = null;
   } else if (seq !== asked.seq && /^(in|out)? ?refused|cannot/.test(last)) fail(last[0].toUpperCase() + last.slice(1) + ".");
 }
@@ -75,16 +78,22 @@ new EventSource("/events").onmessage = m => {
   const c = d.cell, box = $("now");
   if (!c) { who = null; box.className = "full"; box.innerHTML = "Cell keeper not answering<small>The arm is held. Stay out.</small>"; return; }
   who = c.inside.split(" ").slice(1);
+  locked = c.record === "written" && c.driver === "told" && !!(d.ctl && d.ctl.driver && d.ctl.hold & 16);
   const small = document.createElement("small");
   box.className = who.length ? "full" : "empty";
-  box.textContent = who.length ? who.join(", ") + (who.length > 1 ? " are inside" : " is inside") : "Nobody is inside";
-  small.textContent = who.length ? "The arm cannot start." : "Sign in before you go in.";
+  box.textContent = who.length ? who.join(", ") + (who.length > 1 ? " are inside" : " is inside") : "Nobody is signed in";
+  small.textContent = !who.length ? "Sign in before you go in." : locked ? "The arm cannot start." : "The lock is NOT confirmed. Stay out.";
   box.append(small);
   $("supervisor").hidden = !who.includes("unknown");
   const [n, ...msg] = c.last.split(" ");
   seq = n; judge(msg.join(" "));
 };
-setInterval(() => { if (asked && performance.now() > asked.until) fail("No answer from the cell."); }, 200);
+setInterval(() => { 
+  if (!asked || performance.now() <= asked.until) return;
+  if (asked.verb === "in" && who && who.includes(asked.name)) {
+    $("answer").textContent = "You are on the list, but the lock is NOT confirmed. Stay out and call the supervisor."; asked = null;
+  } else fail("No answer from the cell.");
+ }, 200);
 setInterval(() => { if (performance.now() - at > 2000) { who = null; $("now").className = ""; $("now").textContent = "No answer from the cell. Treat it as occupied."; } }, 500);
 </script>
 </body>
