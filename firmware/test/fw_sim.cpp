@@ -82,9 +82,9 @@ struct FakeSerial {
     void begin(unsigned long) {}
     size_t write(const uint8_t *b, size_t n)
     {
+        if (fd >= 0) trace_status(b, n);    /* the board wrote it, heard or not */
         if (disconnected) return 0;
         if (fd >= 0) {
-            trace_status(b, n);
             return ::write(fd, b, n) < 0 ? 0 : n;   /* nobody listening: drop */
         }
         out.append((const char *)b, n);
