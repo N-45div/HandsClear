@@ -43,7 +43,7 @@ int sb_board_frame(sb_board_t *b, const sbp_status_t *st)
     if (st->flags & (SBP_F_ESTOP | SBP_F_LATCHED)) {
         hold |= SB_HOLD_ESTOP;
     }
-    if (reboot || (st->flags & (SBP_F_LINK | SBP_F_LOCAL)) ||
+    if (reboot || (st->flags & (SBP_F_LINK | SBP_F_LOCAL | SBP_F_UNKNOWN | SBP_F_CLAMPED)) ||
         (b->sent_move && (st->flags & SBP_F_WAITING))) {
         hold |= SB_HOLD_LINK;
     }

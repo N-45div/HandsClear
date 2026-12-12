@@ -59,11 +59,13 @@ static void rgbLedWrite(int, uint8_t r, uint8_t g, uint8_t b)
 struct FakeSerial {
     std::deque<char> in;
     std::string out;
+    bool disconnected = false;
     int fd = -1;                    /* --pty: the pseudo-terminal master */
     void setTxBufferSize(size_t) {}
     void begin(unsigned long) {}
     size_t write(const uint8_t *b, size_t n)
     {
+        if (disconnected) return 0;
         if (fd >= 0) {
             return ::write(fd, b, n) < 0 ? 0 : n;   /* nobody listening: drop */
         }
@@ -75,6 +77,7 @@ struct FakeSerial {
         char tmp[256];
         ssize_t r;
         while (fd >= 0 && (r = ::read(fd, tmp, sizeof tmp)) > 0) {
+            if (disconnected) continue;
             in.insert(in.end(), tmp, tmp + r);
         }
         return (int)in.size();
@@ -161,6 +164,8 @@ static int pty_main()
     timespec t0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     setup();
+    send("P*50\n");     /* test fixture starts empty and parked */
+    bool reset = false;
     for (;;) {
         timespec t;
         clock_gettime(CLOCK_MONOTONIC, &t);
@@ -171,6 +176,13 @@ static int pty_main()
         static uint32_t joy_check;
         if (fake_ms - joy_check >= 20) {
             joy_check = fake_ms;
+            Serial.disconnected = access("/tmp/fw_sim_disconnect", F_OK) == 0;
+            bool reboot = access("/tmp/fw_sim_reset", F_OK) == 0;
+            if (reboot && !reset) {
+                fake_reset = ESP_RST_SW;
+                setup();
+            }
+            reset = reboot;
             int v[6] = { 0, 0, 0, 0, 0, 0 };
             FILE *f = fopen("/tmp/fw_sim_joy", "r");
             if (f) {
@@ -202,6 +214,13 @@ int main(int argc, char **argv)
     check(Serial.out.rfind("I,surgbot_arm,1,200,1600,", 0) == 0, "boot: I line with limits");
     run(50);
     sbp_status_t st = last_status();
+    send("H\nL\nR\nP\n");
+    follow(50, seq, 900, 900, 900, 700);
+    check((last_status().flags & SBP_F_UNKNOWN) && !fake_duty[SERVO_PIN[3]],
+          "no saved pose: no PWM, even on hold, jog, reset or unconfirmed park");
+    send("P*50\n");
+    run(20);
+    st = last_status();
     check(st.servo[0] == HOME[0] && st.servo[1] == HOME[1] && st.servo[2] == HOME[2] &&
           st.servo[3] == HOME[3], "boot: servos in the rest pose");
     check(st.flags == SBP_F_WAITING && fake_led == 0x000020, "boot: waiting for host, LED blue");
@@ -269,6 +288,7 @@ int main(int argc, char **argv)
           "estop: first sample latches, servos frozen, LED red");
     follow(100, seq, 600, 900, 900, 900);
     check(last_status().servo[0] == 1500, "estop: J frames ignored while pressed");
+    send("H\n");    /* driver keeps holding even while latched */
     fake_pin[ESTOP_PIN] = LOW;             /* released */
     send("R\n");
     run(10);
@@ -322,17 +342,22 @@ int main(int argc, char **argv)
     fake_adc[JOY_PIN[0]] = 2048;
 
     /* resets */
-    follow(400, seq, 1200, 900, 900, 900);
+    follow(400, seq, 1200, 900, 900, 1050);
     fake_reset = ESP_RST_SW;
     setup();
-    check(out[0] == 1200 && jtarget[0] == 1200, "reset without power loss: servos stay where they were");
+    follow(100, seq, 900, 900, 900, 700);
+    check(out[0] == 1200 && jtarget[0] == 1200 && out[3] == 1050 && latched && !unknown,
+          "warm reset: keeps the closed grip and waits for reset");
+    send("H\nR\n");
+    follow(50, seq, 900, 900, 900, 700);
+    check(out[3] == 1050, "H before R cannot release the grip");
     kept.out[0] ^= 1;
     setup();
-    check(out[0] == HOME[0], "reset with a damaged record: rest pose");
+    check(unknown, "reset with a damaged record: no PWM");
     follow(50, seq, 1200, 900, 900, 900);
     fake_reset = ESP_RST_POWERON;
     setup();
-    check(out[0] == HOME[0] && out[2] == HOME[2], "power-on: rest pose");
+    check(unknown, "power-on: no PWM");
     fake_adc[JOY_PIN[0]] = 4000;
     setup();
     run(30);
