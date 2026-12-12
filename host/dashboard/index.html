@@ -73,7 +73,8 @@ canvas { display: block; width: 100%; height: clamp(150px, 20vh, 320px); backgro
 #log li { display: flex; gap: 12px; padding: 4px 0; border-top: 1px solid #e4e6e7; }
 #log time { color: var(--dim); font-variant-numeric: tabular-nums; } #log .bad { color: var(--stop); font-weight: 650; }
 
-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; margin-top: 14px; padding: 10px 28px 12px; background: var(--steel); color: #dfe3e6; font-size: 15px; }
+footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; margin-top: 14px; padding: 10px 28px 12px; background: var(--steel); color: #dfe3e6; font-size: 15px;
+         position: sticky; bottom: 0; z-index: 2; }      /* STOP never scrolls away */
 footer button { font: 700 17px "Segoe UI", system-ui, sans-serif; color: #fff; background: var(--stop); border: 0; border-radius: 4px; padding: 9px 24px; cursor: pointer; }
 footer button.plain { background: #fff; color: var(--ink); }
 footer button:focus-visible, footer a:focus-visible { outline: 3px solid #8ec0ff; outline-offset: 2px; }
@@ -81,6 +82,11 @@ footer button:focus-visible, footer a:focus-visible { outline: 3px solid #8ec0ff
 .part.dead { color: #fff; font-weight: 700; } .part.dead::before { background: #ff6a5f; border-radius: 0; } .part.off::before { background: #7b858e; }
 footer a { color: inherit; } #facts { margin-left: auto; opacity: .85; }
 [hidden] { display: none !important; }
+/* No camera fitted: its place goes to the arm. */
+.nocam .cam { display: none; } .nocam aside { grid-template-rows: auto 1fr; } .nocam canvas { height: clamp(220px, 42vh, 640px); }
+@media (min-width: 901px) and (min-height: 760px) {
+  body { height: 100vh; } main { grid-template-rows: minmax(0, 1fr); } aside { min-height: 0; } aside .box:last-child { min-height: 0; }
+}
 
 @media (max-width: 900px) {
   header { padding: 14px 16px; } .brand { display: none; } main { grid-template-columns: 1fr; padding: 12px 12px 0; }
@@ -126,7 +132,7 @@ footer a { color: inherit; } #facts { margin-left: auto; opacity: .85; }
   </section>
 
   <aside>
-    <div class="box"><h2>Camera AI<span id="camSays"></span></h2>
+    <div class="box cam"><h2>Camera AI<span id="camSays"></span></h2>
       <img id="view" alt="Camera view of the cell" hidden><div class="noview" id="noview">No picture</div></div>
     <div class="box"><h2>Arm<span id="armSays"></span></h2><canvas id="arm" aria-label="The arm from above and from the side"></canvas></div>
     <div class="box"><h2>What happened</h2><ol id="log"></ol></div>
@@ -243,7 +249,7 @@ function part(id, alive, off) { $(id).className = "part" + (off ? " off" : alive
 function show(d) {
   const c = d.ctl, h = c.driver ? c.hold : 255, who = names(d.cell), tags = reasons(d), refused = performance.now() < refusedUntil;
   const state = h === 0 ? "go" : tags.length ? "stop" : "wait";
-  document.body.className = state;
+  document.body.className = state + (d.cell && d.cell.camera === "none" ? " nocam" : "");
   $("state").textContent = state === "go" ? "Working" : state === "wait" ? "Ready. Press start" : refused ? "Start refused" : "Locked";
   $("why").textContent = state === "go" ? "Nobody is signed in. Sign in before you go near the arm." : state === "wait" ? "No tag is left. The arm waits for a person." : why(d);
   hang(tags);
@@ -289,9 +295,10 @@ function drawArm(d) {
 new EventSource("/events").onmessage = m => { try { last = JSON.parse(m.data); } catch { return; } at = performance.now(); watch(last); };
 (function frame() {
   if (performance.now() - at > 1500) {
-    if (last) { document.body.className = ""; $("state").textContent = "No contact"; $("why").textContent = "This screen has lost the cell. Treat it as occupied.";
+    if (last) { document.body.classList.remove("go", "stop", "wait"); $("state").textContent = "No contact"; $("why").textContent = "This screen has lost the cell. Treat it as occupied.";
       hang([...known.map(n => ["p-" + n, "old", cap(n), "last known"]), ["lost", "sys", "No contact", "counts as occupied"]]);
-      $("startSays").textContent = "blocked"; for (const p of ["pDriver", "pCell", "pCtl", "pSafe", "pCam"]) part(p, false, true); }
+      $("startSays").textContent = "blocked"; for (const id of ["sPeople", "sCamera", "camSays", "sStart"]) tell(id, null, "not known");
+      for (const p of ["pDriver", "pCell", "pCtl", "pSafe", "pCam"]) part(p, false, true); }
   } else if (last) { show(last); drawArm(last); }
   requestAnimationFrame(frame);
 })();

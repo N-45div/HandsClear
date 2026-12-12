@@ -34,8 +34,9 @@ ssh root@172.31.1.246 /data/surgbot/surgbot-stop.sh
 ```
 
 `surgbot-start.sh` explains its settings at the top. `CELL_ARGS` is the one to
-know: by default no camera is fitted, and only the list and the start button
-count.
+know. With the simulated arm, no camera is the default, and only the list and the
+start button count. With the real arm, the camera is needed unless you say
+`CELL_ARGS="-N"`.
 
 ## The camera AI
 

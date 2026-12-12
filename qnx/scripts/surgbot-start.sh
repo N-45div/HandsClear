@@ -3,6 +3,8 @@
 #   HOST_IP   address of the machine running the dashboard (default 172.31.1.1)
 #   CELL_ARGS  options of the cell keeper. "-N" (sim default) = no camera fitted;
 #              CELL_ARGS=" " = the arm also needs the camera to say "clear"
+#   ARMCTL_ARGS  the job. Simulated arm, default: carry a block (-C). " " = the
+#              arm follows a simulated hand instead
 #   ARMCTL_ARGS / DEVARM_ARGS / TELEMETRY_ARGS  extra arguments for those programs
 #   SAFETY_ARGS  safetymon options. Default "-w 10000 -m 12": 10 ms hang
 #              watchdog (the VM host can stall a few ms) and at most 12 missed
@@ -31,7 +33,9 @@ case " $DEVARM_ARGS " in
             DEVARM_ARGS="$DEVARM_ARGS -i $INVERT -o $Q90 -g $GRIP"
             ARMCTL_ARGS="${ARMCTL_ARGS:--C $POINTS,$PICK,$CARRY -V $SPEED}"
         fi ;;
-    *) CELL_ARGS=${CELL_ARGS:--N} ;;
+    *)  # Simulated arm: carry a block between two places, no camera.
+        CELL_ARGS=${CELL_ARGS:--N}
+        ARMCTL_ARGS=${ARMCTL_ARGS:--C 130,-50,130,50,40,90} ;;
 esac
 SAFETY_ARGS=${SAFETY_ARGS:--w 10000 -m 12}
 mkdir -p $L
