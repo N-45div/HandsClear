@@ -19,10 +19,11 @@ KIN    := common/kin.c
 HDRS   := common/surgbot.h common/kin.h common/lease.h
 LEASE  := common/lease.c
 REARM  := common/rearm.c
+ROSTER := common/roster.c
 
 BINS := $(OUT)/devarm $(OUT)/armctl $(OUT)/safetymon $(OUT)/telemetry $(OUT)/aiload \
         $(OUT)/vcpu_spin $(OUT)/kin_test $(OUT)/proto_test $(OUT)/lease_test $(OUT)/rearm_test \
-        $(OUT)/arm_test
+        $(OUT)/arm_test $(OUT)/cell $(OUT)/vision $(OUT)/roster_test
 
 # Serial protocol shared with the ESP32 firmware (header only).
 PROTO  := ../firmware/surgbot_arm/sbproto.h
@@ -62,6 +63,15 @@ $(OUT)/lease_test: tests/lease_test.c $(LEASE) common/lease.h | $(OUT)
 $(OUT)/rearm_test: tests/rearm_test.c $(REARM) common/rearm.h common/surgbot.h $(PROTO) | $(OUT)
 	$(QCC) $(CFLAGS) -I../firmware/surgbot_arm -o $@ tests/rearm_test.c $(REARM)
 
+$(OUT)/cell: cell/cell.c $(COMMON) $(ROSTER) common/roster.h $(HDRS) | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ cell/cell.c $(COMMON) $(ROSTER) $(LDLIBS) $(COMMON_LIBS) -lsecpol
+
+$(OUT)/vision: vision/vision.c $(COMMON) $(HDRS) | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ vision/vision.c $(COMMON) $(LDLIBS) $(COMMON_LIBS) -lsocket
+
+$(OUT)/roster_test: tests/roster_test.c $(ROSTER) common/roster.h | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ tests/roster_test.c $(ROSTER)
+
 $(OUT)/arm_test: tests/arm_test.c common/surgbot.h common/rt.c common/shm.c | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ tests/arm_test.c common/rt.c common/shm.c
 
@@ -77,6 +87,8 @@ check:
 	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/proto_test tests/proto_test.c
 	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/lease_test tests/lease_test.c $(LEASE)
 	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/rearm_test tests/rearm_test.c $(REARM)
+	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/roster_test tests/roster_test.c $(ROSTER)
+	$(HOSTOUT)/roster_test
 	$(HOSTOUT)/kin_test
 	$(HOSTOUT)/proto_test
 	$(HOSTOUT)/lease_test

@@ -1,6 +1,8 @@
 #!/bin/sh
 # Runs ON the QNX target: (re)start the whole SurgBot stack.
 #   HOST_IP   address of the machine running the dashboard (default 172.31.1.1)
+#   CELL_ARGS  options of the cell keeper. "-N" (default) = no camera fitted;
+#              CELL_ARGS=" " = the arm also needs the camera to say "clear"
 #   ARMCTL_ARGS / DEVARM_ARGS  extra arguments for those programs
 #   SAFETY_ARGS  safetymon options. Default "-w 10000 -m 12": 10 ms hang
 #              watchdog (the VM host can stall a few ms) and at most 12 missed
@@ -13,6 +15,7 @@ B=$D/bin
 L=$D/log
 HOST_IP=${HOST_IP:-172.31.1.1}
 VCPU_SPIN=${VCPU_SPIN:-1}
+CELL_ARGS=${CELL_ARGS:--N}
 SAFETY_ARGS=${SAFETY_ARGS:--w 10000 -m 12}
 mkdir -p $L
 
@@ -32,10 +35,13 @@ if [ ! -e /dev/surgarm ]; then
     echo "devarm failed to start:"; cat $L/devarm.log; exit 1
 fi
 
+nohup $B/cell $CELL_ARGS > $L/cell.log 2>&1 &
+nohup $B/vision > $L/vision.log 2>&1 &
 nohup $B/telemetry -H $HOST_IP > $L/telemetry.log 2>&1 &
 nohup $B/aiload > $L/aiload.log 2>&1 &
 nohup $B/safetymon $SAFETY_ARGS -- $B/armctl $ARMCTL_ARGS > $L/safetymon.log 2>&1 &
 
 sleep 1
 echo "SurgBot started:"
-pidin -f an | grep -E "devarm|armctl|safetymon|telemetry|aiload|vcpu_spin"
+pidin -f an | grep -E "devarm|armctl|safetymon|cell|vision|telemetry|aiload|vcpu_spin"
+cat /dev/cell

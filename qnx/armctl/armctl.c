@@ -13,6 +13,9 @@
  *   5. publish statistics to shared memory for the dashboard
  *
  * Usage: armctl [-p prio] [-f filter_hz] [-N] [-S] [-V mm/s] [-z x,y,z,r]
+ *               [-C x1,y1,x2,y2,low,high]
+ *   -C  work by itself: carry a block from point 1 to point 2 and back, for
+ *       ever. Same limits, filter and holds; the sticks do not move the arm.
  *   -S  standalone test without safetymon (devarm -n)
  *   -V  maximum tip speed, mm/s
  *   -N  do not request TIMER_PRECISE (timer with the default tolerance, for comparison)
@@ -45,6 +48,66 @@
  * fresh connection once /dev/surgarm is back (the driver is just another
  * process and can be restarted on its own). */
 #define XCHG_FAIL_MAX  50
+
+/* ---- the work cycle (-C) ---- */
+
+#define CYC_SPEED    70.0f   /* mm/s along the path, before the filter */
+#define CYC_GRIP     1.6f    /* gripper travel per second, full range = 1 */
+#define CYC_SETTLE   250     /* cycles to stay at each point */
+
+typedef struct {
+    float x1, y1, x2, y2, low, high;
+    int   step;              /* place in the cycle, kept over a stop */
+    int   settled;
+    float p[3];              /* moving target */
+} cycle_t;
+
+/* Pick at 1, place at 2, then pick at 2 and place at 1, so that nobody has to
+ * reach in to put the block back. */
+#define CYC_STEPS 14
+static void cycle_goal(const cycle_t *c, float goal[3], float *grip)
+{
+    static const struct { uint8_t second, up, closed; } s[CYC_STEPS] = {
+        { 0, 1, 0 }, { 0, 0, 0 }, { 0, 0, 1 }, { 0, 1, 1 },     /* pick at 1 */
+        { 1, 1, 1 }, { 1, 0, 1 }, { 1, 0, 0 }, { 1, 1, 0 },     /* place at 2 */
+        { 1, 0, 0 }, { 1, 0, 1 }, { 1, 1, 1 },                  /* pick at 2 */
+        { 0, 1, 1 }, { 0, 0, 1 }, { 0, 0, 0 },                  /* place at 1 */
+    };
+    int i = c->step;
+    goal[0] = s[i].second ? c->x2 : c->x1;
+    goal[1] = s[i].second ? c->y2 : c->y1;
+    goal[2] = s[i].up ? c->high : c->low;
+    *grip = s[i].closed;
+}
+
+/* One period of the cycle: move the target along a straight line at constant
+ * speed, go to the next step once the arm and the gripper have arrived. */
+static void cycle_step(cycle_t *c, const float tip[3], float *grip)
+{
+    const float dt = (float)(SB_PERIOD_NS * 1e-9);
+    float goal[3], want, d[3], len = 0, off = 0;
+    cycle_goal(c, goal, &want);
+    for (int i = 0; i < 3; i++) {
+        d[i] = goal[i] - c->p[i];
+        len += d[i] * d[i];
+        off += (goal[i] - tip[i]) * (goal[i] - tip[i]);
+    }
+    len = sqrtf(len);
+    float k = len > CYC_SPEED * dt ? CYC_SPEED * dt / len : 1.0f;
+    for (int i = 0; i < 3; i++) {
+        c->p[i] += k * d[i];
+    }
+    float dg = want - *grip, most = CYC_GRIP * dt;
+    *grip += dg > most ? most : (dg < -most ? -most : dg);
+    if (off < 4.0f && fabsf(want - *grip) < 0.01f) {
+        if (++c->settled >= CYC_SETTLE) {
+            c->settled = 0;
+            c->step = (c->step + 1) % CYC_STEPS;
+        }
+    } else {
+        c->settled = 0;
+    }
+}
 
 static int open_arm(void)
 {
@@ -81,9 +144,11 @@ int main(int argc, char **argv)
     float vmax = 120.0f;
     float nogo_c[3] = { 110.0f, 22.0f, 36.0f };
     float nogo_r = 8.0f;
+    int cycle_on = 0, have_nogo = 0;
+    cycle_t cyc = { 0 };
 
     int opt;
-    while ((opt = getopt(argc, argv, "p:f:NSV:z:")) != -1) {
+    while ((opt = getopt(argc, argv, "p:f:NSV:z:C:")) != -1) {
         switch (opt) {
         case 'p': prio = atoi(optarg); break;
         case 'f': filter_hz = atof(optarg); break;
@@ -105,9 +170,24 @@ int main(int argc, char **argv)
                 fprintf(stderr, "armctl: -z expects x,y,z,r\n");
                 return 1;
             }
+            have_nogo = 1;
             break;
+        case 'C': {
+            float *v[6] = { &cyc.x1, &cyc.y1, &cyc.x2, &cyc.y2, &cyc.low, &cyc.high };
+            int ok = sscanf(optarg, "%f,%f,%f,%f,%f,%f", v[0], v[1], v[2], v[3], v[4], v[5]) == 6;
+            for (int i = 0; ok && i < 6; i++) {
+                ok = isfinite(*v[i]);
+            }
+            if (!ok || cyc.low >= cyc.high) {
+                fprintf(stderr, "armctl: -C expects x1,y1,x2,y2,low,high\n");
+                return 1;
+            }
+            cycle_on = 1;
+            break;
+        }
         default:
-            fprintf(stderr, "usage: %s [-p prio] [-f filter_hz] [-N] [-S] [-V mm/s] [-z x,y,z,r]\n", argv[0]);
+            fprintf(stderr, "usage: %s [-p prio] [-f filter_hz] [-N] [-S] [-V mm/s] [-z x,y,z,r]\n"
+                    "       [-C x1,y1,x2,y2,low,high]\n", argv[0]);
             return 1;
         }
     }
@@ -153,6 +233,22 @@ int main(int argc, char **argv)
 
     sb_geom_t geom;
     sb_geom_default(&geom);
+    if (cycle_on) {
+        if (!have_nogo) {
+            nogo_r = 0;          /* that zone belongs to the hand-guided demo */
+        }
+        /* An arm that cannot arrive would wait at that step for ever. */
+        for (cyc.step = 0; cyc.step < CYC_STEPS; cyc.step++) {
+            float goal[3], grip, q[SB_NJ];
+            cycle_goal(&cyc, goal, &grip);
+            if (sb_ik(&geom, goal, q) != 0) {
+                fprintf(stderr, "armctl: -C: %.0f,%.0f,%.0f is out of reach\n",
+                        goal[0], goal[1], goal[2]);
+                return 1;
+            }
+        }
+        cyc.step = 0;
+    }
 
     /* Anchor to the pose returned by the first exchange. */
     sb_joints_t qcmd = st.meas;
@@ -307,11 +403,20 @@ int main(int argc, char **argv)
                 sb_fk(&geom, qcmd.q, tip_ref);
                 memcpy(hand_ref, st.input.hand, sizeof(hand_ref));
                 sb_lpf_reset(&lpf, tip_ref);
+                if (was_held) {
+                    memcpy(cyc.p, tip_ref, sizeof(cyc.p));   /* go on from here */
+                    cyc.settled = 0;
+                }
                 was_held = 0;
             }
             float target[3];
-            for (int i = 0; i < 3; i++) {
-                target[i] = tip_ref[i] + scale * (st.input.hand[i] - hand_ref[i]);
+            if (cycle_on) {
+                cycle_step(&cyc, tip_cmd, &qcmd.grip);
+                memcpy(target, cyc.p, sizeof(target));
+            } else {
+                for (int i = 0; i < 3; i++) {
+                    target[i] = tip_ref[i] + scale * (st.input.hand[i] - hand_ref[i]);
+                }
             }
             memcpy(hand_raw, target, sizeof(hand_raw));
 
@@ -334,7 +439,7 @@ int main(int argc, char **argv)
             for (int i = 0; i < 3; i++) {
                 hand_ref[i] += excess[i] / scale;
             }
-            qcmd.grip = st.input.grip < 0.0f ? 0.0f : (st.input.grip > 1.0f ? 1.0f : st.input.grip);
+            if (!cycle_on) qcmd.grip = st.input.grip < 0.0f ? 0.0f : (st.input.grip > 1.0f ? 1.0f : st.input.grip);
         }
 
         /* ---- 3. heartbeat to the safety monitor ---- */

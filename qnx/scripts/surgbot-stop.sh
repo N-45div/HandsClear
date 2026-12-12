@@ -1,7 +1,9 @@
 #!/bin/sh
 # Runs ON the QNX target: stop every SurgBot process.
 # safetymon goes first so it does not restart the controller.
-for p in safetymon armctl telemetry aiload devarm vcpu_spin; do
+# The cell keeper goes after the driver, so the last word is never "clear".
+# /data/surgbot/roster stays: stopping the programs lets nobody out.
+for p in safetymon armctl telemetry vision aiload devarm cell vcpu_spin; do
     slay -Q -f -s SIGKILL "$p" 2>/dev/null
     i=0
     while [ -n "$(slay -p -f "$p" 2>/dev/null)" ]; do

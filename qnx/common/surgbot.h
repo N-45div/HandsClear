@@ -5,6 +5,8 @@
  *
  *   safetymon  prio 70  independent watchdog, supervises armctl
  *   armctl     prio 60  1 kHz motion controller (timer pulse driven)
+ *   cell       prio 58  who is inside the cell; the arm needs its word
+ *   vision     prio 15  passes the camera AI's reports to cell, nothing else
  *   devarm     (inherits client priority) resource manager for /dev/surgarm
  *   telemetry  prio 15  streams state to the host dashboard over UDP
  *   aiload     prio 10  "AI vision" compute workload, best effort
@@ -29,10 +31,13 @@
 #define SB_SHM_NAME     "/surgbot-v4"
 #define SB_SAFETY_NAME  "surgbot_safety"
 #define SB_ARM_PATH     "/dev/surgarm"
+#define SB_CELL_PATH    "/dev/cell"
+#define SB_CELL_CAM_PATH "/dev/cell-camera"
 
 /* ---- priorities ---- */
 #define SB_PRIO_SAFETY      70
 #define SB_PRIO_CONTROL     60
+#define SB_PRIO_CELL        58
 #define SB_PRIO_DRIVER_IO   55
 #define SB_PRIO_TELEMETRY   15
 #define SB_PRIO_AI          10
@@ -65,6 +70,9 @@ typedef struct {
 #define SB_HOLD_SAFETY  0x2u   /* safety monitor */
 #define SB_HOLD_LINK    0x4u   /* lost link to the arm hardware */
 #define SB_HOLD_REARM   0x8u   /* only devarm can accept a human re-arm */
+#define SB_HOLD_PEOPLE  0x10u  /* somebody is, or may be, inside the cell */
+#define SB_HOLD_CAMERA  0x20u  /* the camera does not say the cell is clear */
+#define SB_HOLD_CELL    (SB_HOLD_PEOPLE | SB_HOLD_CAMERA)
 
 #define SB_BACKEND_SIM     0u
 #define SB_BACKEND_SERIAL  1u
@@ -82,6 +90,9 @@ typedef struct {
     uint32_t    link_age_us;
     pid_t       ctl_pid;
     pid_t       safety_pid;
+    uint32_t    starts;        /* accepted start presses */
+    uint32_t    refused;       /* start presses refused */
+    uint32_t    refused_hold;  /* what was holding the arm at the last one */
 } sb_arm_state_t;
 
 typedef union {
@@ -94,6 +105,10 @@ typedef union {
 #define DCMD_SB_HOLD      __DIOT (_DCMD_MISC, 0x53, uint32_t)
 #define DCMD_SB_RELEASE   __DIOT (_DCMD_MISC, 0x54, uint32_t)
 #define DCMD_SB_ALIVE     __DIOF (_DCMD_MISC, 0x55, uint32_t)
+#define DCMD_SB_CELL      __DIOT (_DCMD_MISC, 0x56, uint32_t)   /* cell keeper: its holds now */
+
+/* Without a DCMD_SB_CELL for this long the driver sets SB_HOLD_CELL itself. */
+#define SB_CELL_FRESH_NS  300000000ull
 
 /* ---- pulse codes ---- */
 #define SB_PULSE_TICK       (_PULSE_CODE_MINAVAIL + 1)

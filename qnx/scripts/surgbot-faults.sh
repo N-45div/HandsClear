@@ -11,7 +11,7 @@ fi
 
 start()
 {
-    DEVARM_ARGS= ARMCTL_ARGS= SAFETY_ARGS= "$D/surgbot-start.sh" >/dev/null 2>&1
+    DEVARM_ARGS= ARMCTL_ARGS= "$D/surgbot-start.sh" >/dev/null 2>&1
 }
 
 sample()

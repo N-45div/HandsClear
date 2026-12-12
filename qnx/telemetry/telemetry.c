@@ -13,6 +13,7 @@
  *        crash         SIGKILL the controller (safety monitor must react)
  *        hang <ms>     SIGSTOP the controller for <ms>, then SIGCONT
  *        reset         reset statistics
+ *        in | out | claim NAME CODE   passed on to /dev/cell, which decides
  *
  * Usage: telemetry [-H host_ip] [-P port] [-L listen_port] [-r rate_hz]
  */
@@ -90,6 +91,52 @@ static int arm_request(int dcmd, void *data, size_t len)
     return -1;
 }
 
+/* Sign in or out. The code goes to the cell keeper and into no log. */
+static void cell_request(const char *line)
+{
+    int fd = open(SB_CELL_PATH, O_WRONLY);
+    if (fd != -1) {
+        (void)!write(fd, line, strlen(line));
+        close(fd);
+    }
+}
+
+/* The keeper's own text, as JSON. Every part of it is checked: names and
+ * messages are printable and carry no quotes (cell.c), and are cut here. */
+static void put_cell(void)
+{
+    char text[640], *save = NULL;
+    ssize_t n = -1;
+    int fd = open(SB_CELL_PATH, O_RDONLY);
+    if (fd != -1) {
+        n = read(fd, text, sizeof(text) - 1);
+        close(fd);
+    }
+    if (n <= 0) {
+        put("\"cell\":null,");
+        return;
+    }
+    text[n] = '\0';
+    for (ssize_t i = 0; i < n; i++) {
+        if (text[i] == '"' || text[i] == '\\' || (text[i] < ' ' && text[i] != '\n')) {
+            text[i] = '?';
+        }
+    }
+    put("\"cell\":{");
+    const char *sep = "";
+    for (char *l = strtok_r(text, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
+        char *v = strchr(l, ' ');
+        if (!v) {
+            continue;
+        }
+        *v++ = '\0';
+        v += strspn(v, " ");
+        put("%s\"%s\":\"%s\"", sep, l, v);
+        sep = ",";
+    }
+    put("},");
+}
+
 static pid_t controller(void)
 {
     sb_arm_state_t st;
@@ -103,6 +150,10 @@ static void handle_cmd(char *line)
 {
     char word[16] = "";
     long arg = 0;
+    if (!strncmp(line, "in ", 3) || !strncmp(line, "out ", 4) || !strncmp(line, "claim ", 6)) {
+        cell_request(line);
+        return;
+    }
     int n = sscanf(line, "%15s %ld", word, &arg);
     if (n < 1) {
         return;
@@ -274,6 +325,7 @@ int main(int argc, char **argv)
 
         pos = 0;
         put("{\"v\":1,\"t\":%llu,", (unsigned long long)(sb_now_ns() / 1000000ull));
+        put_cell();
         put("\"ctl\":{\"pid\":%d,\"prio\":%d,\"precise\":%u,\"cyc\":%llu,\"miss\":%llu,",
             up ? arm.ctl_pid : 0, snap.ctl_prio, snap.ctl_timer_precise,
             (unsigned long long)snap.cycles, (unsigned long long)snap.misses);
@@ -282,6 +334,7 @@ int main(int argc, char **argv)
             snap.lat_mean_us, snap.exec_last_us, snap.exec_max_us);
         if (up) {
             put("\"driver\":true,\"hold\":%u,\"backend\":%u,", arm.hold, arm.backend);
+            put("\"start\":[%u,%u,%u],", arm.starts, arm.refused, arm.refused_hold);
         } else {
             put("\"driver\":false,\"hold\":null,\"backend\":null,");
         }

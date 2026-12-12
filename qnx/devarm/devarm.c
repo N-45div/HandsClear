@@ -7,6 +7,7 @@
  *   DCMD_SB_HOLD      add a hold reason (arm freezes in place)
  *   DCMD_SB_RELEASE   remove a hold reason
  *   DCMD_SB_ALIVE     monitor check-in, returns current hold reasons
+ *   DCMD_SB_CELL      the cell keeper says what holds the arm: people, camera
  * write() accepts "stop" or, for the simulator, "rearm"
  * and read() returns the state as text, so on the target
  *   cat /dev/surgarm
@@ -23,6 +24,8 @@
  *     closes the command is frozen where the arm is
  *   - releasing SB_HOLD_SAFETY is a lease; when the safety monitor's
  *     connection closes, the hold comes back
+ * The cell keeper (qnx/cell) has no lasting right at all: its word that the
+ * cell is clear is good for 300 ms and ends with its connection.
  * So the arm does not stay free when the process answering for it is gone.
  *
  * Access: anyone may read the state, but moving or releasing the arm needs
@@ -79,13 +82,17 @@ static struct {
     uint64_t    t_last_ns;
     uint64_t    alive_ns;
     int         standalone;
+    const void *cell;        /* connection of the cell keeper, or NULL */
+    pid_t       cell_pid;
+    uint64_t    cell_ns;     /* when it last spoke */
+    uint32_t    starts, refused, refused_hold;
     sb_shm_t   *sim;
     uint32_t    rng;
     float       tremor_mm;   /* synthetic tremor added to the hand (-T) */
     sb_lease_t  lease;       /* which client connection holds which right */
     pid_t       refused_pid; /* last would-be second controller (logged once) */
     const char *dev;         /* serial backend: port name */
-    char        status[768]; /* text served by read() */
+    char        status[1024]; /* text served by read() */
     size_t      status_len;
     const void *status_ocb;  /* the open handle that text was made for */
 } g;
@@ -208,6 +215,7 @@ static struct {
     sbp_status_t q[16];
     unsigned qn;
     sb_rearm_t rearm;
+    int      b_down;         /* start button in the last frame looked at */
     int      pressing;       /* ignore the sticks until B is up and centred again */
     float    hand[3];                  /* integrated stick motion, mm */
     float    grip;
@@ -285,6 +293,24 @@ static void check_monitor(uint64_t now)
         hold_arm(SB_HOLD_SAFETY);
         sb_log_rt(SLOG2_WARNING, "monitor silent: SAFETY + REARM");
     }
+    if (!g.standalone && (g.hold & SB_HOLD_CELL) != SB_HOLD_CELL &&
+        (!g.cell || now - g.cell_ns > SB_CELL_FRESH_NS)) {
+        hold_arm(SB_HOLD_CELL);
+        sb_log_rt(SLOG2_WARNING, "cell keeper silent: PEOPLE + CAMERA + REARM");
+    }
+}
+
+/* Somebody pressed start while something else still holds the arm. */
+static void start_refused(uint32_t hold)
+{
+    g.refused++;
+    g.refused_hold = hold;
+    sb_log_rt(SLOG2_WARNING, "START REFUSED:%s%s%s%s%s",
+              hold & SB_HOLD_PEOPLE ? " somebody is inside" : "",
+              hold & SB_HOLD_CAMERA ? " camera not clear" : "",
+              hold & SB_HOLD_ESTOP ? " E-stop" : "",
+              hold & SB_HOLD_SAFETY ? " safety monitor" : "",
+              hold & SB_HOLD_LINK ? " no link to the board" : "");
 }
 
 static void *ser_rx_thread(void *arg)
@@ -443,6 +469,12 @@ static void ser_update(uint64_t now, int exchange)
     }
     for (unsigned k = 0; exchange && k < ser.qn; k++) {
         const sbp_status_t *f = &ser.q[k];
+        int down = (f->btn & SBP_BTN_B) != 0;
+        uint32_t other = (g.hold | bh) & ~(SB_HOLD_REARM | SB_HOLD_ESTOP);
+        if (down && !ser.b_down && (g.hold & SB_HOLD_REARM) && other) {
+            start_refused(g.hold | bh);
+        }
+        ser.b_down = down;
         switch (sb_rearm_frame(&ser.rearm, f, g.hold | bh, g.lease.ctl != NULL)) {
         case SB_RESET_ESTOP:
             if (f->flags & SBP_F_LATCHED) {
@@ -453,6 +485,7 @@ static void ser_update(uint64_t now, int exchange)
             break;
         case SB_REARM:
             g.hold &= ~SB_HOLD_REARM;
+            g.starts++;
             ser.pressing = 1;
             sb_log_rt(SLOG2_INFO, "B pressed after neutral: re-armed");
             break;
@@ -583,6 +616,9 @@ static void fill_state(sb_arm_state_t *st)
     st->link_age_us = g.link_age_us;
     st->ctl_pid = g.lease.ctl_pid;
     st->safety_pid = g.lease.safety_pid;
+    st->starts = g.starts;
+    st->refused = g.refused;
+    st->refused_hold = g.refused_hold;
 }
 
 static int check_mask(uint32_t mask, int release)
@@ -606,6 +642,13 @@ static int io_close_ocb(resmgr_context_t *ctp, void *reserved, iofunc_ocb_t *ocb
     unsigned lost = sb_lease_close(&g.lease, ocb);
     if (g.status_ocb == ocb) {
         g.status_ocb = NULL;
+    }
+    if (g.cell == ocb) {
+        g.cell = NULL;
+        hold_arm(SB_HOLD_CELL);
+        sb_log_rt(SLOG2_WARNING, "cell keeper (pid %d) closed its connection: "
+                  "PEOPLE + CAMERA + REARM", (int)g.cell_pid);
+        g.cell_pid = 0;
     }
     if (lost != 0) {
         hold_arm(lost & SB_LEASE_SAFETY_LOST ? SB_HOLD_SAFETY : SB_HOLD_REARM);
@@ -684,6 +727,40 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
         st.hold = g.hold | g.board_hold;
         out_len = sizeof(st.hold);
         break;
+    case DCMD_SB_CELL: {
+        if (in_len < sizeof(uint32_t) || got < sizeof(uint32_t)) {
+            return EINVAL;
+        }
+        if (!(ocb->ioflag & _IO_FLAG_WR)) {
+            return EBADF;
+        }
+        uint32_t want;
+        memcpy(&want, in, sizeof(want));
+        if (want & ~SB_HOLD_CELL) {
+            return EINVAL;
+        }
+        if (g.cell && g.cell != ocb) {
+            return EBUSY;       /* the one that is connected speaks for the cell */
+        }
+        if (!g.cell) {
+            g.cell = ocb;
+            g.cell_pid = ctp->info.pid;
+            sb_log_rt(SLOG2_INFO, "cell keeper connected (pid %d)", (int)ctp->info.pid);
+        }
+        check_monitor(now);     /* it was silent: that still costs a start press */
+        uint32_t before = g.hold & SB_HOLD_CELL;
+        g.cell_ns = now;
+        if (want & ~before) {
+            hold_arm(want & ~before);
+        }
+        if (before != want) {
+            /* Never past the edge of a move: REARM is set whenever this was. */
+            advance(now, NULL);
+            g.hold = (g.hold & ~SB_HOLD_CELL) | want;
+            sb_log_rt(SLOG2_INFO, "cell holds 0x%x -> 0x%x", before, want);
+        }
+        break;
+    }
     case DCMD_SB_GETSTATE:
         advance(now, NULL);
         fill_state(&st);
@@ -733,10 +810,11 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
 
 static void status_format(void)
 {
-    char hold[40] = "none (arm may move)";
+    char hold[64] = "none (arm may move)";
     uint32_t h = g.hold | g.board_hold;
     if (h != 0) {
-        snprintf(hold, sizeof(hold), "%s%s%s%s", (h & SB_HOLD_ESTOP) ? "ESTOP " : "",
+        snprintf(hold, sizeof(hold), "%s%s%s%s%s%s", (h & SB_HOLD_PEOPLE) ? "PEOPLE " : "",
+                 (h & SB_HOLD_CAMERA) ? "CAMERA " : "", (h & SB_HOLD_ESTOP) ? "ESTOP " : "",
                  (h & SB_HOLD_SAFETY) ? "SAFETY " : "", (h & SB_HOLD_LINK) ? "LINK " : "",
                  (h & SB_HOLD_REARM) ? "REARM " : "");
     }
@@ -767,6 +845,12 @@ static void status_format(void)
     } else {
         PUT("safety lease none\n");
     }
+    if (g.cell != NULL) {
+        PUT("cell keeper  pid %d (who is inside: cat " SB_CELL_PATH ")\n", g.cell_pid);
+    } else {
+        PUT("cell keeper  none\n");
+    }
+    PUT("start button %u accepted, %u refused\n", g.starts, g.refused);
     PUT("joints deg   base %.1f  shoulder %.1f  elbow %.1f  grip %.2f\n",
         RAD2DEG(g.meas.q[0]), RAD2DEG(g.meas.q[1]), RAD2DEG(g.meas.q[2]), g.meas.grip);
     PUT("command deg  base %.1f  shoulder %.1f  elbow %.1f  grip %.2f\n",
@@ -855,9 +939,11 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, iofunc_ocb_t *ocb)
         uint64_t now = sb_now_ns();
         check_monitor(now);
         if (!g.lease.ctl || (g.hold & ~SB_HOLD_REARM)) {
+            start_refused(g.hold);
             return EBUSY;
         }
         sim_advance(now);
+        g.starts += (g.hold & SB_HOLD_REARM) != 0;
         g.hold &= ~SB_HOLD_REARM;
         sb_log_rt(SLOG2_INFO, "sim re-armed (pid %d)", ctp->info.pid);
     } else {
@@ -935,7 +1021,7 @@ int main(int argc, char **argv)
         return 1;
     }
     g.standalone = no_boot_hold;
-    g.hold = SB_HOLD_REARM | (no_boot_hold ? 0 : SB_HOLD_SAFETY);
+    g.hold = SB_HOLD_REARM | (no_boot_hold ? 0 : SB_HOLD_SAFETY | SB_HOLD_CELL);
     sb_geom_default(&g.geom);
     g.t0_ns = g.t_last_ns = sb_now_ns();
     if (dev) {
