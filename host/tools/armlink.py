@@ -283,15 +283,16 @@ def getkey(timeout):
     end = time.time() + timeout
     if sys.platform == "win32":
         import msvcrt
-        while time.time() < end:
+        while True:               # look at the keyboard at least once, also with timeout 0
             if msvcrt.kbhit():
                 k = msvcrt.getwch()
                 if k in ("\x00", "\xe0"):
                     k2 = msvcrt.getwch()
                     return {"K": "LEFT", "M": "RIGHT", "H": "UP", "P": "DOWN"}.get(k2)
                 return k
+            if time.time() >= end:
+                return None
             time.sleep(0.005)
-        return None
     import atexit
     import os
     import select
