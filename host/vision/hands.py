@@ -147,7 +147,7 @@ class Judge:
         self.pool = ThreadPoolExecutor(4)
         self.palms = Palms(confidence, self.pool)
         self.markers = cv2.aruco.ArucoDetector(DICT)
-        self.before, self.same = None, 0
+        self.before, self.same = None, 1
 
     def _find_markers(self, frame):
         half = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
@@ -157,7 +157,7 @@ class Judge:
     def look(self, frame):
         """Returns (word, why, hands, marker corners)."""
         small = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
-        self.same = self.same + 1 if self.before is not None and np.array_equal(small, self.before) else 0
+        self.same = self.same + 1 if self.before is not None and np.array_equal(small, self.before) else 1
         self.before = small
 
         looking = self.pool.submit(self._find_markers, frame)
@@ -230,7 +230,8 @@ class Watch:
     """Looks at the cell, round after round, and reports what it saw."""
 
     def __init__(self, a):
-        self.a, self.cam, self.judge = a, Camera(a.source), Judge(a.confidence)
+        self.a, self.judge = a, Judge(a.confidence)     # the models load before the camera opens
+        self.cam = Camera(a.source)
         self.preview = None if a.no_send else Preview(a.server)
         self.said = self.contact = self.sent = None
         self.gap, self.reports = 0, 0
