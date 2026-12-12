@@ -1,0 +1,108 @@
+# SurgBot on a secure QNX image
+
+SurgBot is a hackathon demonstrator, not a medical device. This page says what
+the operating system enforces on the secure image, what only our own code
+enforces, and what nothing enforces. Every statement in the first section is a
+line of `qnx/image/check.sh`, run on the image.
+
+## The image
+
+`SECURE=1 host/scripts/vm-create.sh` builds a second QEMU image (its own
+directory and MAC address; the default image is not touched) with three
+differences:
+
+- **Boot into SurgBot.** The programs are in the boot image (`/proc/boot`).
+  SLM, the system's launcher, starts them after the base services with no
+  manual step (`qnx/image/snippets/slm.surgbot`), restarts one that dies, and
+  stops and starts the whole stack: `slmctl "stop surgbot"`, `slmctl "start surgbot"`.
+  When the driver is restarted, the monitor and telemetry are restarted with it.
+- **A security policy, enforced by the kernel.** Each program runs under its own
+  *type* and a user that is not root. A type has no rights except those the
+  policy gives it, and that holds for root too.
+- **Less in it.** One login (root, SSH key), no debug agent (qconn), no USB,
+  and `/data` is mounted noexec.
+
+| Program | Type | User | The policy gives it |
+|---|---|---|---|
+| devarm | `devarm_t` | 200 | the path `/dev/surgarm`, with owner and mode set by the policy |
+| safetymon | `safetymon_t` | 201 | the arm driver, its name `surgbot_safety`, priority up to 70, starting the controller |
+| armctl | `armctl_t` | 201 | the arm driver, the monitor's name, priority up to 70 |
+| telemetry | `telemetry_t` | 201 | the arm driver (to stop the arm), UDP sockets |
+| aiload, future copilot | `aiload_t`, `copilot_t` | 203 | the system log, locking its memory (the shared memory is by POSIX group, not by type) |
+| vcpu_spin | `vcpu_spin_t` | 202 | the system log |
+
+The policy is two files in `qnx/image`: `surgbot.policy`, written by hand, for
+the table above, and `platform.policy`, for the QNX services of this image,
+which is the output of the SDP's policy generator and is specific to this QEMU
+machine.
+
+## Enforced by the operating system
+
+Seen in `check.sh`: every line is the same probe program run **as root** under
+one type. Under the types of the first group it is granted, so a refusal comes
+from the type and not from the probe or from a file permission.
+
+- Only `safetymon_t`, `armctl_t` and `telemetry_t` can open `/dev/surgarm`.
+  A root process of an AI type is refused, for reading and for writing. So is
+  the root login shell.
+- Only `devarm_t` can put itself on `/dev/surgarm`; it is refused another path
+  (`/dev/surgarm2`).
+- A root process of an AI type cannot open a network socket, start another
+  program, take a priority above 63, or connect to the safety monitor.
+- The real stack runs under these rules: each program has the type and user of
+  the table, armctl is the connected controller, and the monitor has released
+  the arm.
+
+## Enforced only by our code
+
+- The rules inside devarm: one controller at a time, the safety lease, the
+  freeze when a controller disconnects, read-only against read-write opens.
+- The safety monitor: heartbeat, deadline count, hold and restart of armctl.
+- The priorities the programs choose for themselves (see the next section).
+
+## Not covered
+
+- **The shared memory `/surgbot`.** One object that the control user and the
+  AI group can both write. An AI process can change what the controller and
+  telemetry read there (filter, scale, the demo flags, the controller's process
+  id that telemetry signals). The fix is in the C code: a part the AI can only
+  read and a separate part it can write.
+- **Priorities up to 63.** On QNX they need no privilege, so the policy does
+  not keep an AI process below the controller (60); `check.sh` shows this as a
+  gap. aiload asks for 10 of its own accord. The monitor (70) is out of reach
+  and holds the arm when the controller is late. Closing it means lowering the
+  system's limit for unprivileged priorities (a `procnto` option) and learning
+  the base policy again; not done.
+- **A refused connection to the monitor still disturbs it.** safetymon takes
+  the end of any connection, including an attempt the policy refused, for a
+  controller that died, and holds the arm for a moment (`check.sh -n` shows it).
+  The effect is a stop, never a motion, but an AI process could repeat it.
+- **The operator is trusted.** Root over SSH may start a program under any
+  SurgBot type (that is how `check.sh` works) and stop the stack. SLM is
+  trusted too. A product would have no such login.
+- **The boot chain.** Nothing verifies the image before it runs.
+- **Real hardware.** The image was tested with the simulated arm only. The
+  serial arm board (`devarm -s /dev/ser2`) needs rules that are not written,
+  and other hardware needs its own `platform.policy`.
+- `surgbot-status.sh` and `deploy.sh` are for the default image. Here, read
+  the driver with `on -T telemetry_t cat /dev/surgarm`, and rebuild the image
+  to change a program.
+
+## Reproduce
+
+From WSL, with the SDP in `~/qnx800` and the bridge up (`host/scripts/net-setup.sh`):
+
+```
+SECURE=1 host/scripts/vm-create.sh
+(cd ~/surgbot-secvm && setsid nohup mkqnximage --run=-h >run.log 2>&1 </dev/null &)
+grep 52:54:00:fb:0e:40 /var/lib/misc/dnsmasq-br0.leases     # newest line: its address
+ssh root@ADDRESS /proc/boot/surgbot-check.sh                # ok/FAIL per access, exit 0 if all ok
+ssh root@ADDRESS 'slay -s KILL -Q safetymon; sleep 4; pidin -f an_W | grep -E "safetymon|armctl"'
+ssh root@ADDRESS 'slmctl "stop surgbot"; sleep 3; slmctl "start surgbot"'
+```
+
+`SECURE=1 SECPOL=open host/scripts/vm-create.sh` builds the same image in the
+SDP's learning mode. Nothing is enforced there, and `check.sh` fails on every
+refusal, which shows that it can fail. In that mode
+`/dev/secpolgenerate/policy` lists what the two policy files do not yet allow:
+that is how `platform.policy` was made and how to make it again.

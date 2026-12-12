@@ -1,0 +1,146 @@
+#!/bin/sh
+# check.sh - on the secure image, show what the operating system grants and
+# refuses. Run on the target as root:   /proc/boot/surgbot-check.sh
+#
+# Every access line is one run of the same program (sbprobe.c), as root
+# (user id 0), under a security type chosen with "on -T type". sbprobe prints
+# the user id and type it really has and the answer it got, and that text is
+# what is judged, so a line cannot pass because the type switch failed.
+# Root passes every file permission check, so where root is refused it is the
+# policy that refused. The lines marked "control" are the same accesses under
+# a type that the policy allows: they must be granted, otherwise a refusal
+# would prove nothing.
+#
+#   -n   also try the safety monitor's name. Not done by default: the monitor
+#        takes any connection that ends, even a refused attempt, for a
+#        controller that died, and holds the arm for a moment (see
+#        docs/security-policy.md, "Not covered").
+#
+# Exit status 0 only if every line is ok.
+
+P=/proc/boot/sbprobe
+ARM=/dev/surgarm
+NAME=surgbot_safety
+SHM=/surgbot
+nok=0
+nfail=0
+
+ok()   { echo "ok    $1"; nok=$((nok + 1)); }
+fail() { echo "FAIL  $1"; nfail=$((nfail + 1)); }
+
+# granted TYPE TEXT OP TARGET / refused TYPE TEXT OP TARGET
+probe() {
+    want=$1; type=$2; text=$3; op=$4; target=$5
+    if [ "$type" = self ]; then
+        out=$($P "$op" "$target" 2>&1)
+        type=$(echo "$out" | sed -n 's/.*type \([a-z_0-9]*\):.*/\1/p')
+    else
+        out=$(on -T "$type" $P "$op" "$target" 2>&1)
+    fi
+    case "$out" in
+    "uid 0, type $type: $op $target: $want"*) ok "$text" ;;
+    *) fail "$text   (expected: $want)" ;;
+    esac
+    echo "          $out"
+}
+granted() { probe granted "$@"; }
+refused() { probe REFUSED "$@"; }
+
+echo "== 1. Is a policy being enforced?"
+if [ -e /dev/secpolgenerate ]; then
+    fail "learning mode (secpolgenerate is running): nothing is enforced on this image"
+elif [ ! -e /proc/boot/secpol.bin ]; then
+    fail "no security policy in the boot image"
+else
+    ok "policy /proc/boot/secpol.bin loaded at boot, no policy generator running"
+fi
+
+echo
+echo "== 2. The real stack: running, each program under its own type and user"
+running() {
+    got=$(pidin -p "$1" -f _W 2>/dev/null | grep -v euid | head -1 | sed 's/  */ /g; s/^ //; s/ $//')
+    if [ "$got" = "$2 $3" ]; then
+        ok "$1: type $2, user $3"
+    else
+        fail "$1: expected type $2 user $3, found '${got:-not running}'"
+    fi
+}
+running devarm    devarm_t    200
+running safetymon safetymon_t 201
+running armctl    armctl_t    201
+running telemetry telemetry_t 201
+running aiload    aiload_t    203
+
+# The driver's own status text, read under a type that may talk to it. The
+# monitor holds the arm for a moment when the controller is late (a busy
+# virtual machine does that), so look a few times before calling it held.
+ctl=$(pidin -p armctl -f a 2>/dev/null | grep -v pid | head -1 | sed 's/ //g')
+mon=$(pidin -p safetymon -f a 2>/dev/null | grep -v pid | head -1 | sed 's/ //g')
+n=0
+while :; do
+    st=$(on -T telemetry_t cat $ARM 2>&1)
+    case "$st" in *"hold         none"*) break ;; esac
+    n=$((n + 1))
+    [ $n -ge 5 ] && break
+    sleep 1
+done
+case "$st" in
+*"hold         none"*"controller   pid $ctl"*"safety lease pid $mon"*)
+    ok "arm released: hold none, controller is armctl (pid $ctl), safety lease held by safetymon (pid $mon)" ;;
+*)  fail "arm not released by safetymon (pid $mon) with armctl (pid $ctl) as controller" ;;
+esac
+echo "$st" | sed -n '1,5p' | sed 's/^/          /'
+
+echo
+echo "== 3. Control: root under the types that need these is granted"
+granted safetymon_t "safetymon_t opens $ARM for writing"          open-w $ARM
+granted armctl_t    "armctl_t opens $ARM for writing"             open-w $ARM
+granted telemetry_t "telemetry_t opens $ARM for writing"          open-w $ARM
+granted telemetry_t "telemetry_t opens $ARM for reading"          open-r $ARM
+granted devarm_t    "devarm_t attaches $ARM (behind the real driver)" attach $ARM
+granted aiload_t    "aiload_t opens the shared memory $SHM"       shm    $SHM
+granted copilot_t   "copilot_t opens the shared memory $SHM"      shm    $SHM
+granted telemetry_t "telemetry_t opens a UDP socket"              socket udp
+granted safetymon_t "safetymon_t takes priority 70"               prio   70
+granted safetymon_t "safetymon_t starts a program"                spawn  /proc/boot/sleep
+
+echo
+echo "== 4. Root under an AI type is refused the arm, the network, a high priority, a child"
+for t in aiload_t copilot_t; do
+    refused $t "$t opens $ARM for reading"           open-r $ARM
+    refused $t "$t opens $ARM for writing"           open-w $ARM
+    refused $t "$t attaches $ARM itself"             attach $ARM
+    refused $t "$t opens a UDP socket"               socket udp
+    refused $t "$t takes priority 70 (the monitor's)" prio  70
+    refused $t "$t starts a program"                 spawn  /proc/boot/sleep
+done
+
+echo
+echo "== 5. Others that have no business with the arm"
+refused vcpu_spin_t "vcpu_spin_t opens $ARM for writing"                    open-w $ARM
+refused telemetry_t "telemetry_t attaches $ARM (only the driver may)"       attach $ARM
+refused devarm_t    "devarm_t attaches a path that is not its own (${ARM}2)"  attach ${ARM}2
+refused self        "this root shell, with its own type, opens $ARM for writing" open-w $ARM
+
+echo
+echo "== 6. Known gap, shown here and not counted (docs/security-policy.md)"
+# Priorities up to 63 need no privilege on QNX: this policy does not keep an
+# AI process below the controller (60). The monitor (70) stays above it.
+out=$(on -T aiload_t $P prio 63 2>&1)
+case "$out" in
+*granted*) echo "gap   aiload_t may take priority 63, above the controller's 60" ;;
+*)         echo "      aiload_t is refused priority 63: this gap is closed on this image" ;;
+esac
+echo "          $out"
+
+if [ "$1" = -n ]; then
+    echo
+    echo "== 7. The safety monitor's name (each line makes the monitor hold the arm once)"
+    granted armctl_t  "control: armctl_t connects to the safety monitor" name $NAME
+    refused aiload_t  "aiload_t connects to the safety monitor"          name $NAME
+    refused copilot_t "copilot_t connects to the safety monitor"         name $NAME
+fi
+
+echo
+echo "$nok ok, $nfail FAIL"
+[ $nfail -eq 0 ]
