@@ -111,14 +111,16 @@ own code, and what nothing enforces.
 | `make -C qnx check` | laptop | The list, the hold rules, kinematics, the serial protocol |
 | `surgbot-cell-test.sh` | target, simulated arm | To lose the person who is signed in |
 | `surgbot-faults.sh` | target, simulated arm | Programs killed and stopped: the arm stays still until a start |
+| `surgbot-diary-test.sh` | target, simulated arm | The diary: nothing lost, nothing twice, a damaged file, a write that fails |
 | `surgbot-check.sh` | secure image | Accesses that must be refused, and ones that must work |
-| `host/tests/pull_plug.sh` | laptop, secure image | The virtual machine killed right after a sign-in |
+| `host/tests/pull_plug.sh` | laptop, secure image | The virtual machine killed right after a sign-in; the diary's saved entries survive |
 | `fw_sim` | laptop | The arm board's own rules, with its real firmware |
 | `host/tests/serial_e2e.py` | laptop and target | The whole chain with a simulated arm board |
 
 ```sh
 ssh root@172.31.1.246 /data/surgbot/surgbot-cell-test.sh
 ssh root@172.31.1.246 /data/surgbot/surgbot-faults.sh
+ssh root@172.31.1.246 /data/surgbot/surgbot-diary-test.sh
 g++ -std=gnu++17 -o fw_sim firmware/test/fw_sim.cpp && ./fw_sim
 ```
 

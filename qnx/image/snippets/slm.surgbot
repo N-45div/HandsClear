@@ -4,7 +4,8 @@
        slmctl "stop surgbot"     stop the whole stack
        slmctl "start surgbot"    start it again
      Users: 200 devarm, 201 control (safetymon, armctl, telemetry),
-            202 vcpu_spin, 203 aiload, 204 cell keeper, 205 vision (the camera AI).  -->
+            202 vcpu_spin, 203 aiload, 204 cell keeper, 205 vision (the camera AI),
+            206 the action diary.  -->
 
   <!-- Run once: owner and mode of the shared memory (not in the module
        below: there is nothing to stop). -->
@@ -52,6 +53,19 @@
     <SLM:repair>restart</SLM:repair>
   </SLM:component>
 
+  <!-- What happened, written down. Not a session dependency on the driver or the
+       keeper: it finds them again by itself, and nothing waits for it. -->
+  <SLM:component name="surgbot-diary">
+    <SLM:depend state="stateless">surgbot-devarm</SLM:depend>
+    <SLM:depend state="stateless">surgbot-cell</SLM:depend>
+    <SLM:depend>surgbot-shm</SLM:depend>
+    <SLM:command>/proc/boot/diary</SLM:command>
+    <SLM:args>-d /data/history</SLM:args>
+    <SLM:waitfor wait="pathname">/dev/history</SLM:waitfor>
+    <SLM:type>diary_t</SLM:type><SLM:user>206:206</SLM:user>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+
   <!-- The camera AI's only way in. -->
   <SLM:component name="surgbot-vision">
     <SLM:depend state="stateless">surgbot-cell</SLM:depend>
@@ -92,6 +106,7 @@
     <SLM:member>surgbot-devarm</SLM:member>
     <SLM:member>surgbot-safetymon</SLM:member>
     <SLM:member>surgbot-cell</SLM:member>
+    <SLM:member>surgbot-diary</SLM:member>
     <SLM:member>surgbot-vision</SLM:member>
     <SLM:member>surgbot-telemetry</SLM:member>
     <SLM:member>surgbot-aiload</SLM:member>

@@ -11,6 +11,7 @@
 [perms=555] aiload=local/surgbot/aiload
 [perms=555] cell=local/surgbot/cell
 [perms=555] vision=local/surgbot/vision
+[perms=555] diary=local/surgbot/diary
 [perms=555] vcpu_spin=local/surgbot/vcpu_spin
 # The access check and its probe (qnx/image/check.sh, sbprobe.c).
 [perms=555] sbprobe=local/surgbot/sbprobe
@@ -30,4 +31,8 @@ chmod 660 /dev/shmem/surgbot-v4
 mkdir -p /data/cell
 /system/bin/chown 204:204 /data/cell
 chmod 700 /data/cell
+# The action diary's two files: its directory is its own, 206 alone.
+mkdir -p /data/history
+/system/bin/chown 206:206 /data/history
+chmod 700 /data/history
 }

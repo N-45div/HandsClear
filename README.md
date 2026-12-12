@@ -102,6 +102,8 @@ flowchart LR
         CTL["armctl<br/>the job, 1 kHz"]
         SAFE["safetymon"]
         DISK[("record")]
+        DIA["diary<br/>/dev/history: what happened"]
+        DISK2[("history")]
     end
     ARM["arm board<br/>start button, stop switch"]
 
@@ -114,7 +116,19 @@ flowchart LR
     SAFE -- "hold, release" --> DEV
     DEV <--> ARM
     DEV --> TEL --> SCREEN
+    DEV -. "last events, read only" .-> DIA
+    CELL -. "last events, read only" .-> DIA
+    DIA <--> DISK2
+    DIA -.-> TEL
 ```
+
+**The diary** remembers what the arm did and what stopped it, over a crash and a
+reboot: starts accepted and refused, holds, sign-ins, sign-outs. The driver and the
+list each keep their last events in a ring in memory. The `diary` program copies them
+out with a read-only question, writes the last 50 into two files in turn, and shows
+them as text on `cat /dev/history`. The screen shows the newest in "What happened".
+Memory explains, it never permits: nothing that decides about the arm reads it, and if
+the diary stops, the arm does not notice.
 
 The driver keeps a set of reasons to hold the arm: people, camera, stop, link,
 safety. The arm moves only when the set is empty, and every reason also leaves
@@ -140,12 +154,19 @@ one more behind, "wait for start", that only a person can clear.
 | `cell` | 58 | The list, its record, and what the camera says. |
 | `devarm` | its client's | The arm's driver and the lock. Simulated arm or real arm board. |
 | `vision`, `telemetry` | 15 | Camera reports in; state out to the screens, sign-ins in. |
+| `diary` | 12 | Copies the driver's and the list's last events, writes them down, shows them on `/dev/history`. |
 
 ## What was tested
 
 - **People and camera:** `surgbot-cell-test.sh` on the target. Programs killed
   and hung, a damaged record, a disk that refuses, wrong codes, camera reports
   late, old and contradicting.
+- **The diary:** `surgbot-diary-test.sh` on the target, with its own files. Two
+  refusals are two entries, a sign-in and a sign-out in the same breath are both
+  there, the diary killed and back loses nothing and doubles nothing, a burst bigger
+  than the ring says so, a damaged file falls back to the other one, and a write
+  that fails shows "NOT SAVED". `pull_plug.sh` also checks that an entry the diary
+  showed as saved is there after the kill.
 - **Faults:** `surgbot-faults.sh`. The controller, the monitor and the driver are
   killed and stopped in turn. The arm is held each time and needs a start.
 - **The plug:** `host/tests/pull_plug.sh` kills the virtual machine, without a

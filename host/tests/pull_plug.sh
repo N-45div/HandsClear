@@ -7,6 +7,10 @@
 # "Pull the plug" is kill -9 on the virtual machine: no shutdown, nothing
 # flushed by QNX. The host stays up, so this does not test a disk that loses
 # its own cache.
+#
+# The action diary is checked the same way: an entry that /dev/history showed
+# as saved must be there after the kill, from before the restart, and the
+# entry numbers must go on one after the other.
 set -u
 source "${QNX_SDP:-$HOME/qnx800}/qnxsdp-env.sh" >/dev/null
 VM="${QNX_VM_DIR:-$HOME/surgbot-secvm}"
@@ -20,6 +24,28 @@ say() { printf '%s' "$1" >"/dev/udp/$IP/5006"; sleep 0.8; }
 expect() {
     got=$(on_qnx 'head -1 /dev/cell')
     if [ "$got" = "inside  $2" ]; then echo "ok    $1: $got"; else echo "FAIL  $1: '$got', expected '$2'"; bad=1; fi
+}
+hist() { on_qnx 'on -T telemetry_t cat /dev/history'; }
+# Wait until the diary shows this text AND says everything shown is on the disk.
+saved_entry() {
+    on_qnx "i=0; while [ \$i -lt 100 ]; do case \"\$(on -T telemetry_t cat /dev/history)\" in \"history  saved\"*\"$1\"*) exit 0 ;; esac; sleep 0.1; i=\$((i + 1)); done; exit 1"
+}
+# After the restart: the entry is there, from an earlier boot, and the numbers go on.
+survived() {
+    h=$(hist)
+    b=$(echo "$h" | sed -n 's/^now .* boot \([0-9]*\)$/\1/p')
+    line=$(echo "$h" | grep "$1" | tail -1)
+    eb=$(echo "$line" | cut -d' ' -f2)
+    if [ -n "$line" ] && [ -n "$b" ] && [ "$eb" -lt "$b" ]; then
+        echo "ok      the diary has '$1' from before the restart: #${line%% *}"
+    else
+        echo "FAIL    the diary lost '$1' (boot $b, entry: $line)"; bad=1
+    fi
+    if echo "$h" | sed -n 's/^\([0-9][0-9]*\) [0-9].*/\1/p' | awk 'NR > 1 && $1 != p + 1 { bad = 1 } { p = $1 } END { exit bad }'; then
+        echo "ok      the entry numbers go on, none missing, none twice"
+    else
+        echo "FAIL    the entry numbers are not one after the other"; bad=1
+    fi
 }
 plug() {
     for p in $(pgrep qemu-system); do
@@ -41,11 +67,17 @@ say "in maya 2468"
 expect "maya goes in" "1 maya"
 on_qnx 'slay -Q -s KILL cell; sleep 2'
 expect "keeper killed, restarted by SLM" "1 maya"
+# A start press while she is inside is refused, and the diary writes that down.
+say "rearm"
+if saved_entry "Start refused: Maya"; then echo "ok      the diary shows the refused start as saved"; else echo "FAIL    the diary does not show the refused start"; bad=1; fi
 list=maya
 for n in 1 2 3; do
     # One more person, and the plug goes the moment the keeper has answered.
     on_qnx "echo in p$n 1357 >/dev/cell" || { echo "FAIL  sign-in refused"; bad=1; }
+    if saved_entry "P$n signed in"; then echo "ok      the diary shows P$n signed in as saved"; else echo "FAIL    the diary does not show P$n as saved"; bad=1; fi
     plug
+    survived "P$n signed in"
+    [ "$n" = 1 ] && survived "Start refused: Maya"
     list="$list p$n"
     expect "plug pulled right after sign-in $n" "$((n + 1)) $list"
     hold=$(on_qnx 'on -T telemetry_t cat /dev/surgarm' | grep '^hold')

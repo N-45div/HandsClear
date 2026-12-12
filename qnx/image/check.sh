@@ -25,6 +25,9 @@ SHM=/surgbot-v4
 DOOR=/dev/cell
 CAM=/dev/cell-camera
 KEEP=/dev/surgarm-cell
+HIST=/dev/history
+LOGDIR=/data/history
+ROSTER=/data/cell/roster
 nok=0
 nfail=0
 
@@ -78,6 +81,7 @@ running armctl    armctl_t    201
 running telemetry telemetry_t 201
 running cell      cell_t      204
 running vision    vision_t    205
+running diary     diary_t     206
 running aiload    aiload_t    203
 
 # The driver's own status text, read under a type that may talk to it.
@@ -101,6 +105,11 @@ granted aiload_t    "aiload_t opens the shared memory $SHM"       shm    $SHM
 granted cell_t:204  "the cell keeper opens its own way in, $KEEP" open-w $KEEP
 granted telemetry_t:201 "telemetry passes sign-ins to $DOOR"      open-w $DOOR
 granted vision_t:205 "the camera AI writes reports to $CAM"       open-w $CAM
+granted diary_t:206 "the diary reads the driver, $ARM, as its own user"  open-r $ARM
+granted diary_t:206 "the diary reads the keeper, $DOOR, as its own user" open-r $DOOR
+granted diary_t     "diary_t attaches $HIST (behind the real diary)"     attach $HIST
+granted telemetry_t:201 "telemetry reads the history, $HIST"        open-r $HIST
+granted self        "root, the operator here, reads the history"    open-r $HIST
 granted vision_t    "vision_t opens a UDP socket"                 socket udp
 granted self        "root, the supervisor here, opens $DOOR"      open-w $DOOR
 granted telemetry_t "telemetry_t opens a UDP socket"              socket udp
@@ -123,6 +132,43 @@ refused vision_t:205 "the camera AI opens the list of people, $DOOR, for writing
 refused vision_t:205 "the camera AI opens it for reading" open-r $DOOR
 refused vision_t:205 "the camera AI opens the controller's shared memory $SHM" shm $SHM
 refused vision_t "vision_t attaches $CAM itself"     attach $CAM
+
+echo
+echo "== 4b. The history: who can add to it, who can read the saved log"
+# The AI types and the controller have no way to the diary: not to read it, not to write it.
+for t in aiload_t vision_t armctl_t; do
+    refused $t "$t opens $HIST for reading"          open-r $HIST
+    refused $t "$t opens $HIST for writing"          open-w $HIST
+    refused $t "$t opens the saved log"              open-r $LOGDIR/history.a
+done
+refused armctl_t:201 "armctl_t opens the saved log as the control user" open-r $LOGDIR/history.a
+refused telemetry_t:201 "telemetry opens $HIST for writing"                open-w $HIST
+refused telemetry_t:201 "telemetry opens the saved log"                    open-r $LOGDIR/history.a
+refused telemetry_t "telemetry_t attaches $HIST (only the diary may)"      attach $HIST
+refused cell_t:204  "the cell keeper opens $HIST for writing"              open-w $HIST
+refused cell_t:204  "the cell keeper opens the saved log"                  open-r $LOGDIR/history.a
+# The diary itself reads, and cannot move, hold or release the arm, or speak for the cell.
+refused diary_t:206 "the diary opens the driver, $ARM, for writing"        open-w $ARM
+refused diary_t:206 "the diary opens the keeper, $DOOR, for writing"       open-w $DOOR
+refused diary_t:206 "the diary opens $KEEP"                                open-w $KEEP
+refused diary_t:206 "the diary opens the people record"                    open-r $ROSTER
+refused diary_t:206 "the diary opens $HIST for writing"                    open-w $HIST
+refused diary_t     "diary_t attaches $ARM"                                attach $ARM
+refused diary_t     "diary_t attaches $DOOR"                               attach $DOOR
+refused diary_t     "diary_t starts a program"                             spawn /proc/boot/sleep
+refused diary_t     "diary_t opens a UDP socket"                           socket udp
+# Not even root can write an entry: a write is refused by the diary itself.
+if (echo x > $HIST) 2>/dev/null; then fail "root writes to $HIST"; else ok "root writing to $HIST is refused"; fi
+# The diary's own directory belongs to user 206 alone.
+mode=$(ls -ld $LOGDIR 2>/dev/null | cut -c1-10)
+own=$(ls -ldn $LOGDIR 2>/dev/null | sed 's/  */ /g' | cut -d' ' -f3)
+if [ "$mode" = "drwx------" ] && [ "$own" = 206 ]; then ok "$LOGDIR is mode 700 and user 206's"; else fail "$LOGDIR: $mode user $own"; fi
+st=$(on -T telemetry_t cat $HIST 2>&1)
+case "$st" in
+"history  saved"*|"history  saving"*) ok "the diary answers, and says whether it is saved" ;;
+*) fail "the diary does not answer: $st" ;;
+esac
+echo "$st" | sed -n '1,3p' | sed 's/^/          /'
 
 echo
 echo "== 5. Others that have no business with the arm"

@@ -20,6 +20,7 @@ type telemetry_t, surgbot;      # state to the dashboard, demo commands back
 type aiload_t, surgbot;         # the AI load
 type cell_t, surgbot;           # keeps the list of who is inside, owns /dev/cell
 type vision_t, surgbot;         # the camera AI's only way in
+type diary_t, surgbot;          # the action diary: reads two devices, owns /dev/history
 type vcpu_spin_t, surgbot;      # keeps virtual CPUs awake (VM targets only)
 
 # Every program: map its own code and libraries, write to the system log.
@@ -31,7 +32,9 @@ allow surgbot self:ability { nonroot prot_exec map_fixed channel_connect:slogger
 # and group 201 (control) read and write, nobody else. It serves each client
 # at the client's priority, up to the safety monitor's.
 allow_attach devarm_t /dev/surgarm;
-mount_point 200:201 rw-rw---- /dev/surgarm;
+# User 206 (the diary) may open it for reading, and only that: its one question
+# (DCMD_SB_EVENTS) copies the driver's last events and changes nothing.
+mount_point 200:201 { rw-rw---- u:206:r } /dev/surgarm;
 # The cell keeper's own way in: user 204, write only. devarm accepts one
 # request on it, "this is what holds the arm in the cell", and nothing else.
 allow_attach devarm_t /dev/surgarm-cell;
@@ -42,6 +45,8 @@ allow devarm_t self:ability { nonroot pathspace public_channel priority:0-70 };
 # These four and nobody else. No AI type is in this list. The cell keeper's
 # user (204) may open /dev/surgarm-cell only.
 allow { safetymon_t armctl_t telemetry_t cell_t } self:ability { nonroot channel_connect:devarm_t };
+# The diary may connect as well, but its user (206) can only open it for reading.
+allow diary_t self:ability { nonroot channel_connect:devarm_t };
 
 # --- safety monitor -------------------------------------------------------
 # Its name (name_attach) is where the controller sends its heartbeat. The
@@ -71,12 +76,26 @@ allow telemetry_t self:ability { nonroot channel_connect:cell_t };
 # is the supervisor at this machine. /dev/cell-camera: the vision group may write.
 allow_attach cell_t /dev/cell;
 allow_attach cell_t /dev/cell-camera;
-mount_point 204:201 rw-rw---- /dev/cell;
+# User 206 (the diary) may open it for reading: DCMD_SB_EVENTS, the keeper's last events.
+mount_point 204:201 { rw-rw---- u:206:r } /dev/cell;
 mount_point 204:205 -w--w---- /dev/cell-camera;
 allow cell_t self:ability { nonroot pathspace public_channel priority:0-70 };
 # The disk, for the record of who is inside. Its directory (/data/cell) belongs
 # to user 204 alone, so no other program of ours can change the record.
 allow cell_t self:ability { nonroot channel_connect:devb_t };
+
+# --- action diary ---------------------------------------------------------
+# What the arm did and what stopped it, written down so that it outlives a crash and
+# a reboot. It only watches: it reads the driver's and the keeper's last events,
+# writes them to its own directory (/data/history, user 206 alone) and shows them as
+# text on /dev/history, which nobody can write to. Nothing that decides about the
+# arm connects to it, so what it says explains and permits nothing. It is not in
+# the control group (201): it cannot move, hold or release the arm.
+allow_attach diary_t /dev/history;
+mount_point 206:206 r--r--r-- /dev/history;
+allow diary_t self:ability { nonroot pathspace public_channel channel_connect:cell_t,devb_t };
+# Telemetry reads it, for the screen. The operator (below) may read it too.
+allow telemetry_t self:ability { nonroot channel_connect:diary_t };
 
 # --- camera AI ------------------------------------------------------------
 # A socket and the cell keeper, where its group (205) may write camera reports
@@ -94,9 +113,9 @@ allow aiload_t self:ability { nonroot mem_lock };
 # to appear, signals a program to stop it, and gives the shared memory its
 # owner (surgbot-shm.sh).
 allow slm_t self:ability {
-    settypeid:devarm_t,safetymon_t,telemetry_t,aiload_t,vcpu_spin_t,cell_t,vision_t
-    spawn_setuid:200-205 spawn_setgid:200-205 xprocess_query:200-205
-    channel_connect:devarm_t,cell_t signal:9,15 iofunc/chown
+    settypeid:devarm_t,safetymon_t,telemetry_t,aiload_t,vcpu_spin_t,cell_t,vision_t,diary_t
+    spawn_setuid:200-206 spawn_setgid:200-206 xprocess_query:200-206
+    channel_connect:devarm_t,cell_t,diary_t signal:9,15 iofunc/chown
 };
 
 # --- the operator (root over SSH) ----------------------------------------
@@ -106,9 +125,9 @@ allow slm_t self:ability {
 # root shell itself may not connect to the arm driver. It may connect to the
 # cell keeper: "override NAME" is the supervisor's way to clear the list.
 allow user_root_t self:ability {
-    settypeid:devarm_t,safetymon_t,armctl_t,telemetry_t,aiload_t,vcpu_spin_t,cell_t,vision_t
-    xprocess_query:200-205 signal:9,15
-    spawn_setuid:200-205 spawn_setgid:200-205
-    channel_connect:cell_t
+    settypeid:devarm_t,safetymon_t,armctl_t,telemetry_t,aiload_t,vcpu_spin_t,cell_t,vision_t,diary_t
+    xprocess_query:200-206 signal:9,15
+    spawn_setuid:200-206 spawn_setgid:200-206
+    channel_connect:cell_t,diary_t
 };
 allow user_root_t slm_t:slm { query control };

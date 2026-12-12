@@ -26,6 +26,7 @@ differences:
 |---|---|---|---|
 | devarm | `devarm_t` | 200 | the paths `/dev/surgarm` and `/dev/surgarm-cell`, with owner and mode set by the policy |
 | cell | `cell_t` | 204 | the paths `/dev/cell` and `/dev/cell-camera`, `/dev/surgarm-cell`, the disk for the record of who is inside |
+| diary | `diary_t` | 206 | the path `/dev/history`, the disk (its own directory `/data/history`), the driver and the keeper for reading only |
 | vision (the camera AI) | `vision_t` | 205 | UDP sockets, writing reports to `/dev/cell-camera` |
 | safetymon | `safetymon_t` | 201 | the arm driver, its name `surgbot_safety`, priority up to 70, starting the controller |
 | armctl | `armctl_t` | 201 | the arm driver, the monitor's name, priority up to 70; the monitor starts it with `-C`, the two points of the block cycle |
@@ -61,11 +62,28 @@ from the type and not from the probe or from a file permission.
   controller nor telemetry can say that the cell is clear.
 - The real stack runs under these rules: each program has the type and user of
   the table, and the driver hears the controller, the monitor and the cell keeper.
+- **The history.** The diary's user (206) may open `/dev/surgarm` and `/dev/cell` for
+  reading, by an ACL on those two paths, and its only question there copies the last
+  events and changes nothing. It is not in the control group (201): it is refused
+  both devices for writing, and `/dev/surgarm-cell`, and the people record. Only
+  `diary_t` can put itself on `/dev/history`; telemetry (and the operator) may read
+  it. The AI types and the controller cannot open it, for reading or for writing,
+  and cannot open the saved files in `/data/history` (mode 700, user 206). Not even
+  root can write to `/dev/history`: the diary refuses every write. So: **only the
+  diary writes the history. The AI and the controller cannot submit entries or edit
+  the saved log.** They can still cause events, by what they do: a camera "hand"
+  adds somebody unknown to the list, a killed controller is a lost connection.
+  The checksum in the files is for finding damage, not for proving who wrote them.
 
 ## Enforced only by our code
 
 - The rules inside devarm: one controller at a time, the safety lease, the
   freeze when a controller disconnects, read-only against read-write opens.
+- What an event says. The driver and the keeper make their own events, where they
+  happen, and each keeps only its last 64. The diary does not decide what they say,
+  and it writes down only what the event knows: "gripper commanded closed", never
+  "carrying"; "connection lost", never "died". Which names were on the list when a
+  start was refused comes from the keeper's events by time, never from today's list.
 - What a camera report means: that "clear" only takes away the camera's own veto,
   and that "hand" puts an unknown person on the list (`qnx/common/roster.c`).
 - Who may sign out, the codes, and that "unknown" leaves only by an override from
@@ -90,6 +108,13 @@ network the AI's computer is on.
   keeper counts "unknown" as inside. If the disk has turned read-only, the old
   record cannot be removed, so after a restart the list is the last one that
   was written. Only the answer "is inside" without an error is a promise.
+- **What the history cannot do.** It can miss events: if more than 64 happen between
+  two looks (about 20 a second), or a program dies in the instant before the diary
+  looked. When it knows, it writes "some events were missed". A source that restarts
+  while the diary looks is a note too; one that restarted before is told by its own
+  first event. A full or failing disk shows "NOT SAVED" and is tried again; the
+  files have a fixed size, so the diary itself cannot fill the disk. Root is trusted:
+  anybody with root on the controller can stop the diary or delete its files.
 - **The network.** Anybody on the local network of the QNX machine can send
   "clear" reports and stop commands. They cannot start the real arm: its start
   button is wired to the arm board.
@@ -132,7 +157,9 @@ ssh root@ADDRESS 'slmctl "stop surgbot"; sleep 3; slmctl "start surgbot"'
 
 `host/tests/pull_plug.sh` signs somebody in, kills the virtual machine abruptly
 (`kill -9`, no shutdown) three times and checks that they are still on the list
-after every boot. The host stays up, so this does not test a disk that loses its
+after every boot, and that every entry the diary showed as saved (a refused start, each
+sign-in) is in `/dev/history` afterwards, from before the restart, with the entry
+numbers going on. The host stays up, so this does not test a disk that loses its
 own cache.
 
 `SECURE=1 SECPOL=open host/scripts/vm-create.sh` builds the same image in the
