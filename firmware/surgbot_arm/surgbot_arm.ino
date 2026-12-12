@@ -14,6 +14,8 @@
  *   - After a boot, a lost link, an E-stop or local jog, J lines are ignored
  *     until the host has sent H. H shows that the host knows the arm is held,
  *     so a link that comes back never restarts a movement by itself.
+ *     The same for local jog: L starts a session only just after an H, and the
+ *     sticks move nothing until every stick button has been seen released.
  *   - After any reset the board does not know where the arm is. PWM stays off
  *     until the host sends P, and then the servos come up one at a time at
  *     the rest pose, with the arm standing there. Nothing here can see servo
@@ -65,6 +67,8 @@ static bool latched;                 /* E-stop latched */
 static bool estop_open;              /* switch open right now (debounced release) */
 static int estop_closed_ticks;
 static bool local_mode;
+static bool jog_ok;                  /* an H came just now: one jog session may start */
+static bool jog_armed;               /* all stick buttons were seen released in this session */
 static bool clamped;
 static uint32_t last_rx_ms;          /* last valid J or H */
 static uint16_t jseq, status_seq, bad_lines;
@@ -81,9 +85,17 @@ static bool servo_write(int i, int16_t deg10)
     return ledcWrite(SERVO_PIN[i], duty);
 }
 
-/* A PWM call failed: the outputs are no longer known. Stop, and need a park. */
+/* A PWM call failed: the outputs are no longer known. Take every signal away,
+ * stop, and need a park. A servo with no signal goes limp, but none keeps a
+ * signal that nobody controls. */
 static void pwm_fault(void)
 {
+    for (int i = 0; i < SBP_NSERVO; i++) {
+        ledcDetach(SERVO_PIN[i]);
+        pinMode(SERVO_PIN[i], OUTPUT);
+        digitalWrite(SERVO_PIN[i], LOW);
+    }
+    jog_ok = local_mode = false;
     unknown = true;
     latched = true;
     need_h = true;
@@ -223,6 +235,7 @@ static void handle_line(const char *line, size_t len)
         }
         clamped = hit;
         jseq = (uint16_t)v[0];
+        jog_ok = false;
         hold = false;
         last_rx_ms = now;
         break;
@@ -238,6 +251,7 @@ static void handle_line(const char *line, size_t len)
         local_mode = false;
         clamped = waiting = link_lost = false;
         need_h = latched;     /* an H before R cannot acknowledge a reset */
+        jog_ok = !latched;
         freeze();
         last_rx_ms = now;
         break;
@@ -251,6 +265,11 @@ static void handle_line(const char *line, size_t len)
     case 'L':
         if (!latched) {
             if (!local_mode) {
+                if (!jog_ok) {
+                    break;          /* not after a lost link: the host must send H first */
+                }
+                jog_ok = false;
+                jog_armed = false;
                 local_mode = true;
                 need_h = true;
                 hold = false;
@@ -302,6 +321,7 @@ static void read_inputs(void)
         estop_open = true;
         latched = true;
         local_mode = false;
+        jog_ok = false;
         need_h = true;
         estop_closed_ticks = 0;
     } else if (estop_open && ++estop_closed_ticks >= ESTOP_CLEAR_TICKS) {
@@ -339,7 +359,10 @@ static void move_servos(uint32_t flags)
          * only while a stick button is held, and only near where it began. */
         static const int MAP[SBP_NSERVO] = { 0, 1, 3, 2 };
         bool hit = false;
-        for (int i = 0; i < SBP_NSERVO && btn; i++) {
+        if (!btn) {
+            jog_armed = true;
+        }
+        for (int i = 0; i < SBP_NSERVO && btn && jog_armed; i++) {
             long step = (long)joy[MAP[i]] * JOG_STEP / 1000;
             long t = (long)jtarget[i] + step;
             if (t < jog_lo[i]) { t = jog_lo[i]; hit = true; }
@@ -412,7 +435,7 @@ void setup()
      * host sends P. A reset also needs an explicit switch reset (R). */
     unknown = need_h = waiting = true;
     latched = esp_reset_reason() != ESP_RST_POWERON;
-    hold = link_lost = local_mode = clamped = false;
+    hold = link_lost = local_mode = clamped = jog_ok = jog_armed = false;
     park_stage = 0;
     rx_len = 0;
     rx_overflow = false;
@@ -430,6 +453,7 @@ void loop()
     /* A late J must not refresh the watchdog before it has fired. */
     if ((local_mode || !need_h) && millis() - last_rx_ms > SBP_LINK_MS) {
         local_mode = false;
+        jog_ok = false;
         link_lost = need_h = true;
         freeze();
     }

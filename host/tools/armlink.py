@@ -204,7 +204,17 @@ def cmd_jog(a):
     print("Local jog. The arm moves only while you hold a stick button down, slowly,")
     print("and only 50/30/40/40 degrees (base, shoulder, elbow, gripper) from where it is now.")
     print("A left/right = base, A up/down = shoulder, B up/down = elbow, B left/right = gripper.")
-    print("No block in the jaws, hands clear, adapter plug in reach. Ctrl+C to stop.")
+    print("Never jog with a block in the jaws. Hands clear, adapter plug in reach. Ctrl+C to stop.")
+    print("Keep every stick button up when it starts: the sticks move nothing until all were seen up.")
+    # One H, now. The board starts a jog only just after an H, and never again by itself.
+    b.fresh()
+    end = time.time() + 2
+    while not (b.status and b.status["flags"] & 0x20):
+        if time.time() > end:
+            sys.exit("The board did not accept the hold. Nothing moved.")
+        b.send("H")
+        b.poll()
+        time.sleep(0.04)
     last = 0
     try:
         while True:
@@ -215,6 +225,9 @@ def cmd_jog(a):
                 last = time.time()
             if b.status and b.status["flags"] & 0x87:
                 print("\nThe board stopped (%s)." % flag_text(b.status["flags"]))
+                if b.status["flags"] & 0x04:
+                    print("The link was lost for a moment, so the jog is over and the arm is held.")
+                print("It does not start again by itself. Run the jog command again if you want to go on.")
                 return 1
             time.sleep(0.04)
     except KeyboardInterrupt:
@@ -270,15 +283,16 @@ def getkey(timeout):
     end = time.time() + timeout
     if sys.platform == "win32":
         import msvcrt
-        while time.time() < end:
+        while True:               # look at the keyboard at least once, also with timeout 0
             if msvcrt.kbhit():
                 k = msvcrt.getwch()
                 if k in ("\x00", "\xe0"):
                     k2 = msvcrt.getwch()
                     return {"K": "LEFT", "M": "RIGHT", "H": "UP", "P": "DOWN"}.get(k2)
                 return k
+            if time.time() >= end:
+                return None
             time.sleep(0.005)
-        return None
     import atexit
     import os
     import select
@@ -307,7 +321,10 @@ class Fault(Exception):
 
 
 # How far calibration may move each joint from the pose it starts in (tenths of a degree).
-CAL_SPAN = [500, 300, 400, 400]
+# Shoulder 50: from the rest pose (upper arm up, forearm level) a shoulder 50 degrees forward
+# leaves the jaws at base_h + l1 sin 40 - l2 sin 50 = 55 + 71 - 92 = 34 mm over the table with
+# the sample lengths 55, 110, 120. A longer forearm sinks lower: the tool says so when it asks.
+CAL_SPAN = [500, 500, 400, 400]
 RAMP = 3                      # tenths of a degree per 20 ms tick: 15 degrees a second
 SLOTS = {"base": 42, "shoulder": 41, "elbow": 47, "gripper": 21}   # GPIO of servo slot 1..4
 
@@ -518,7 +535,10 @@ def calibrate(a, b):
               "or FORWARD?  b/f: ", ("b", "f"))
     d.goto(i, m["v"])
     lim = d.jog(i, LH, "Lean it slowly each way, only to just before the arm or gripper would "
-                "come near the base or table, mark [ and ].")
+                "come near the base or table, mark [ and ].\nWatch the jaws: leaning forward lowers "
+                "them. The sample arm (55, 110, 120 mm) is still 3 cm over the table after 50 degrees;\n"
+                "a longer forearm or a shorter upper arm is not. Mark the limit while the jaws "
+                "are at least 3 cm over the table.")
     d.goto(i, m["v"])
     cal["shoulder"] = {"vert": m["v"], "back_is_plus": s == "b",
                        "lo": min(lim.values()), "hi": max(lim.values())}
@@ -539,14 +559,28 @@ def calibrate(a, b):
 
     # 5. gripper
     i = slot["gripper"]
-    m = d.jog(i, {"o": "open (wide, not straining)", "c": "closed (jaws just touch)"},
-              "\nGRIPPER: set it open, press o; then closed so the jaws just touch "
-              "without squeezing, press c.")
+    m = d.jog(i, {"o": "open (wide, not straining)",
+                  "c": "closed: the gap a little narrower than your block"},
+              "\nGRIPPER: no block in the jaws, ever, during this. Lay the block on the table\n"
+              "beside the arm, out of its reach. Set the jaws open, press o. Then close them until\n"
+              "the gap looks a little narrower than the block, judged by eye, press c.")
     d.goto(i, (m["o"] + m["c"]) // 2)
     cal["gripper"] = {"open": m["o"], "closed": m["c"]}
 
+    # Everything marked so far is saved now, before anybody reaches in to measure.
     b.send("H")
-    print("\nheld. Now measure with a ruler (mm, centre of each servo shaft):")
+    out = a.out
+    with open(out, "w") as f:
+        json.dump(cal, f, indent=2)
+    print("\nheld. The marked angles are saved in %s." % out)
+    print("The three lengths need a ruler, so the arm must not be powered. Do this in order:")
+    print("  1. Put a support under the arm, for example a box under the forearm.")
+    print("     It will fall onto it when the power goes. Do not catch it.")
+    print("  2. Open the stop switch.")
+    print("  3. Pull the plug of the 5 V servo adapter.")
+    while input("Type MEASURE when all three are done: ").strip() != "MEASURE":
+        pass
+    print("Now measure with a ruler (mm, centre of each servo shaft):")
     for key, what in (("base_h", "table to shoulder shaft"),
                       ("l1", "shoulder shaft to elbow shaft"),
                       ("l2", "elbow shaft to the point between the gripper jaws")):
@@ -556,7 +590,6 @@ def calibrate(a, b):
                 break
             except ValueError:
                 pass
-    out = a.out
     with open(out, "w") as f:
         json.dump(cal, f, indent=2)
     print("\nsaved %s:\n%s" % (out, json.dumps(cal, indent=2)))

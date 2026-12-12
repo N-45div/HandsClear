@@ -9,13 +9,32 @@
 int sb_board_parse(const char *body, size_t len, sbp_status_t *st);
 
 typedef struct {
-    uint32_t seq, ms, hold;
+    uint32_t seq, ms, hold, flags;
+    uint32_t gen;        /* new whenever the pose the controller knew may be gone: the first frame,
+                            a reboot, a link fault, an unknown pose, a gap in the frames */
     int seen, sent_move;
 } sb_board_t;
 
 /* Inspect every S line, including ones between controller exchanges.
  * Returns 1 for a new frame. Repeats cannot refresh the link. */
 int sb_board_frame(sb_board_t *b, const sbp_status_t *st);
+
+/* No frame for too long, or the link failed. */
+void sb_board_lost(sb_board_t *b);
+
+/* Which status frames answer a command that this run sent, after the last change of the holds.
+ * A frame counts only if its number is newer than the floor and not newer than the last
+ * number sent, in 16-bit wrap arithmetic, so an old reply (an earlier run, a delayed line)
+ * cannot be taken for one. After the first such reply the board is known to answer and the
+ * later ones count without the comparison, however far they have counted since. */
+typedef struct {
+    uint16_t floor;
+    int answered;
+} sb_answer_t;
+
+void sb_answer_flush(sb_answer_t *a, uint16_t sent);
+/* 0: does not count. 1: counts. 2: counts, and it is the first reply since the flush. */
+int sb_answer_frame(sb_answer_t *a, uint16_t jseq, uint16_t sent);
 
 typedef struct {
     uint32_t seq;

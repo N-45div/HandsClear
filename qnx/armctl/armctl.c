@@ -64,6 +64,7 @@ typedef struct {
     int   started;           /* the step was chosen from the pose the board reported */
     int   phase;             /* after a start: 1 straight up, 2 across at that height */
     int   recover;           /* the jaws were not open at the start: keep them so until the place */
+    int   blocked;           /* the way from the pose it has is not one the arm can take: no movement */
     float keep;              /* how far they were closed */
     float speed;
     float lift[3];           /* where phase 1 or 2 ends, above the start */
@@ -103,7 +104,7 @@ static void cycle_goal(const cycle_t *c, float goal[3], float *grip)
  *    never opened in the air. At a place, low: open them. Anywhere else go
  *    up, across at the height the arm has, down at the nearer place, open.
  * With one block and two places the nearer place is right for both. */
-static void cycle_start(cycle_t *c, const sb_joints_t *meas, const float tip[3])
+static void cycle_start(cycle_t *c, const sb_geom_t *g, const sb_joints_t *meas, const float tip[3])
 {
     float d1 = hypotf(tip[0] - c->x1, tip[1] - c->y1), d2 = hypotf(tip[0] - c->x2, tip[1] - c->y2);
     int second = d2 < d1;
@@ -120,6 +121,20 @@ static void cycle_start(cycle_t *c, const sb_joints_t *meas, const float tip[3])
     c->phase = at_place && !open ? 0 : (tip[2] < c->high ? 1 : 2);
     memcpy(c->lift, tip, sizeof(c->lift));
     c->lift[2] = fmaxf(tip[2], c->high);
+
+    /* The real way from here: up, across at that height, down. Not the rest pose's way. Few
+     * samples, because this runs inside the 1 kHz loop (about 75 inverse kinematics, some
+     * microseconds). A way that cannot be taken: no movement at all. */
+    float bad[3];
+    c->blocked = 0;
+    if (!(at_place && !open) &&
+        sb_way_ok(g, tip, second ? c->x2 : c->x1, second ? c->y2 : c->y1, c->high, 24, bad)) {
+        c->blocked = 1;
+        sb_log_rt(SLOG2_ERROR, "the way up, across and down from where the arm is now (x %.0f, y %.0f, "
+                  "z %.0f mm) passes x %.0f, y %.0f, z %.0f mm, which it cannot reach or where a joint "
+                  "would pass its limit. It does not move. Park the arm (docs/first-run.md).",
+                  tip[0], tip[1], tip[2], bad[0], bad[1], bad[2]);
+    }
 }
 
 /* One period of the cycle: move the target along a straight line at constant
@@ -186,15 +201,12 @@ static int rest_tip(const sb_geom_t *g, float tip[3])
 
 static int seg_ok(const sb_geom_t *g, const float *a, const float *b, const char *what)
 {
-    float q[SB_NJ], p[3];
-    for (int k = 0; k <= 512; k++) {
-        for (int j = 0; j < 3; j++) p[j] = a[j] + (b[j] - a[j]) * (k / 512.0f);
-        if (sb_ik(g, p, q)) {
-            fprintf(stderr, "armctl: %s passes x %.0f, y %.0f, z %.0f mm. The arm cannot reach it "
-                    "or a joint would pass its limit. Check POINTS, PICK, CARRY, SB_LINKS and SB_LIMITS in arm.conf.\n",
-                    what, p[0], p[1], p[2]);
-            return -1;
-        }
+    float p[3];
+    if (sb_seg_ok(g, a, b, 512, p)) {
+        fprintf(stderr, "armctl: %s passes x %.0f, y %.0f, z %.0f mm. The arm cannot reach it "
+                "or a joint would pass its limit. Check POINTS, PICK, CARRY, SB_LINKS and SB_LIMITS in arm.conf.\n",
+                what, p[0], p[1], p[2]);
+        return -1;
     }
     return 0;
 }
@@ -532,7 +544,7 @@ int main(int argc, char **argv)
                 sb_lpf_reset(&lpf, tip_ref);
                 if (was_held) {
                     /* The first exchange may precede the first status line. */
-                    if (cycle_on && !cyc.started) cycle_start(&cyc, &qcmd, tip_ref);
+                    if (cycle_on && !cyc.started) cycle_start(&cyc, &geom, &qcmd, tip_ref);
                     memcpy(tip_cmd, tip_ref, sizeof(tip_cmd));
                     memcpy(cyc.p, tip_ref, sizeof(cyc.p));   /* go on from here */
                     cyc.settled = 0;
@@ -541,7 +553,7 @@ int main(int argc, char **argv)
             }
             float target[3];
             if (cycle_on) {
-                cycle_step(&cyc, tip_meas, st.meas.grip, &qcmd.grip);
+                if (!cyc.blocked) cycle_step(&cyc, tip_meas, st.meas.grip, &qcmd.grip);
                 memcpy(target, cyc.p, sizeof(target));
             } else {
                 for (int i = 0; i < 3; i++) {

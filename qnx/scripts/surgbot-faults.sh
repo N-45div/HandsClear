@@ -63,9 +63,9 @@ contender()
 exercise()
 {
     start && sample && [ "$mask" = 8 ] && [ "$ctl" -gt 0 ] && [ "$mon" -gt 0 ] || return 1
-    owner=$ctl watch=$mon home=$joints
+    owner=$ctl watch=$mon home=$joints number=$("$A" number)
     # Try the extra controller while held, then again while moving.
-    if [ "$1" != second ]; then
+    if [ "$1" != second ] && [ "$1" != swap ]; then
         move || return 1
     fi
     want=10
@@ -86,6 +86,7 @@ exercise()
             nohup "$B/devarm" </dev/null >>log/devarm.log 2>&1 &
             ;;
         stop)    echo stop >/dev/surgarm || return 1; want=9 ;;
+        swap)    kill -KILL "$owner" || return 1; want=8 ;;   # held for start already: the holds do not change
         second)  contender || return 1; want=8 ;;
         busy)    "$A" blocked || return 1 ;;
     esac
@@ -142,11 +143,16 @@ exercise()
         fi
     done
     case "$1" in
-        crash|hang|dead|driver) [ "$ctl" != "$owner" ] || return 1 ;;
+        crash|hang|dead|driver|swap) [ "$ctl" != "$owner" ] || return 1 ;;
         *) [ "$ctl" = "$owner" ] || return 1 ;;
     esac
     if [ "$1" = dead ]; then [ "$mon" != "$watch" ] || return 1; fi
     back=yes
+    # A new controller is a new state of the arm: a start number shown before it is no good now.
+    if [ "$1" = swap ]; then
+        new=$("$A" number)
+        [ -n "$new" ] && [ "$new" != "$number" ] || return 1
+    fi
     [ "$drift" = 0 ] && move || return 1
     if [ "$1" = second ]; then
         contender && [ "$mask" = 0 ] || return 1
@@ -169,6 +175,7 @@ row dead    "monitor killed"
 row stopped "monitor stopped"
 row driver  "driver killed/restarted"
 row stop    "stop written"
+row swap    "controller replaced"
 row second  "second controller"
 row busy    "rearm while held"
 start || failed=1

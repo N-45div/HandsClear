@@ -122,6 +122,30 @@ int sb_ik(const sb_geom_t *g, const float tip[3], float q[SB_NJ])
     return clamped;
 }
 
+int sb_seg_ok(const sb_geom_t *g, const float a[3], const float b[3], int samples, float bad[3])
+{
+    float q[SB_NJ], p[3];
+    for (int k = 0; k <= samples; k++) {
+        for (int j = 0; j < 3; j++) {
+            p[j] = a[j] + (b[j] - a[j]) * ((float)k / (float)samples);
+        }
+        if (sb_ik(g, p, q)) {
+            memcpy(bad, p, sizeof(p));
+            return -1;
+        }
+    }
+    return 0;
+}
+
+int sb_way_ok(const sb_geom_t *g, const float tip[3], float x, float y, float high,
+              int samples, float bad[3])
+{
+    float zl = tip[2] > high ? tip[2] : high;
+    float up[3] = { tip[0], tip[1], zl }, over[3] = { x, y, zl }, down[3] = { x, y, high };
+    return sb_seg_ok(g, tip, up, samples, bad) || sb_seg_ok(g, up, over, samples, bad) ||
+           sb_seg_ok(g, over, down, samples, bad) ? -1 : 0;
+}
+
 void sb_lpf_init(sb_lpf3_t *f, double fc_hz, double fs_hz, const float init[3])
 {
     double K = tan(M_PI * fc_hz / fs_hz);

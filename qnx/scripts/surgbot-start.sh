@@ -4,7 +4,8 @@
 #   CELL_ARGS  options of the cell keeper. "-N" (sim default) = no camera fitted;
 #              CELL_ARGS=" " = the arm also needs the camera to say "clear"
 #   ARMCTL_ARGS  the job. Simulated arm, default: carry a block (-C). " " = the
-#              arm follows a simulated hand instead
+#              arm follows a simulated hand instead. A serial arm only runs a
+#              checked cycle: the one of arm.conf, or yours if it has -C and passes -K
 #   ARMCTL_ARGS / DEVARM_ARGS / TELEMETRY_ARGS  extra arguments for those programs
 #   SAFETY_ARGS  safetymon options. Default "-w 10000 -m 12": 10 ms hang
 #              watchdog (the VM host can stall a few ms) and at most 12 missed
@@ -29,6 +30,8 @@ case " $DEVARM_ARGS " in
             echo "Copy qnx/scripts/arm.conf there after you edited it: docs/first-run.md" >&2
             exit 1
         fi
+        # Nothing from outside may stand in for a number of arm.conf.
+        unset SB_LINKS SB_LIMITS SB_INVERT SB_Q90 INVERT Q90 GRIP POINTS PICK CARRY SPEED
         . "$D/arm.conf" || exit 1
         for name in SB_LINKS SB_LIMITS INVERT Q90 GRIP POINTS PICK CARRY SPEED; do
             eval "value=\$$name"
@@ -41,7 +44,15 @@ case " $DEVARM_ARGS " in
         export SB_LINKS SB_LIMITS
         export SB_INVERT=$INVERT SB_Q90=$Q90      # armctl checks the way from the rest pose
         DEVARM_ARGS="$DEVARM_ARGS -i $INVERT -o $Q90 -g $GRIP"
-        ARMCTL_ARGS="${ARMCTL_ARGS:--C $POINTS,$PICK,$CARRY -V $SPEED}" ;;
+        if [ -z "$ARMCTL_ARGS" ]; then
+            ARMCTL_ARGS="-C $POINTS,$PICK,$CARRY -V $SPEED"
+        else
+            case " $ARMCTL_ARGS " in
+                *" -C "*) ;;       # checked below with -K, like the one of arm.conf
+                *) echo "ARMCTL_ARGS has no -C ('$ARMCTL_ARGS'). A serial arm runs only the checked cycle of arm.conf. Nothing started." >&2
+                   exit 1 ;;
+            esac
+        fi ;;
     *)  # Simulated arm: carry a block between two places, no camera.
         CELL_ARGS=${CELL_ARGS:--N}
         ARMCTL_ARGS=${ARMCTL_ARGS:--C 130,-50,130,50,40,90} ;;

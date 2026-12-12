@@ -14,6 +14,8 @@
  *                       /tmp/fw_sim_joy to move the sticks. With the environment variable
  *                       FW_SIM_PREFIX the files are PREFIX_estop, PREFIX_joy and so on.
  *                       --unparked: start without a pose, like a board after power-up.
+ *                       If the file PREFIX_trace exists, every status line the board sends
+ *                       is appended to it, so a test can look at all of them.
  */
 #include <cstdint>
 #include <cstdio>
@@ -33,6 +35,8 @@
 #define HIGH 1
 #define LOW 0
 #define INPUT_PULLUP 2
+#define INPUT 4
+#define OUTPUT 5
 #define ADC_11db 3
 #define RTC_NOINIT_ATTR
 enum { ESP_RST_POWERON = 1, ESP_RST_SW = 3 };
@@ -47,6 +51,7 @@ static uint32_t fake_led;
 
 static uint32_t millis() { return fake_ms; }
 static void pinMode(int, int) {}
+static void digitalWrite(int p, int v) { fake_pin[p] = v; }
 static int digitalRead(int p) { return fake_pin[p]; }
 static int analogRead(int p) { return fake_adc[p]; }
 static void analogReadResolution(int) {}
@@ -54,6 +59,7 @@ static void analogSetPinAttenuation(int, int) {}
 static bool fake_attached[64];
 static bool fake_pwm_fail;          /* the LEDC calls fail */
 static bool ledcAttach(int p, int, int) { if (fake_pwm_fail) return false; fake_attached[p] = true; return true; }
+static bool ledcDetach(int p) { fake_attached[p] = false; fake_duty[p] = 0; return true; }
 static bool ledcWrite(int p, uint32_t d)
 {
     if (fake_pwm_fail || !fake_attached[p]) return false;
@@ -65,6 +71,8 @@ static void rgbLedWrite(int, uint8_t r, uint8_t g, uint8_t b)
     fake_led = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
 }
 
+static void trace_status(const uint8_t *b, size_t n);   /* --pty: see below */
+
 struct FakeSerial {
     std::deque<char> in;
     std::string out;
@@ -74,6 +82,7 @@ struct FakeSerial {
     void begin(unsigned long) {}
     size_t write(const uint8_t *b, size_t n)
     {
+        if (fd >= 0) trace_status(b, n);    /* the board wrote it, heard or not */
         if (disconnected) return 0;
         if (fd >= 0) {
             return ::write(fd, b, n) < 0 ? 0 : n;   /* nobody listening: drop */
@@ -180,6 +189,18 @@ static const char *ctl(const char *name)
     char *p = path[n++ % 4];
     snprintf(p, 200, "%s%s", prefix ? prefix : "/tmp/fw_sim", name);
     return p;
+}
+
+static void trace_status(const uint8_t *b, size_t n)
+{
+    if (n < 2 || b[0] != 'S' || b[1] != ',' || access(ctl("_trace"), F_OK) != 0) {
+        return;
+    }
+    FILE *f = fopen(ctl("_trace"), "a");
+    if (f) {
+        fwrite(b, 1, n, f);
+        fclose(f);
+    }
 }
 
 static int pty_main(bool parked)
@@ -439,6 +460,39 @@ int main(int argc, char **argv)
           "H ends local jog: a pushed stick no longer moves the arm");
     fake_adc[JOY_PIN[0]] = 2048;
 
+    /* A jog that lost the link does not start again by itself. */
+    send("H\n");
+    run(10);
+    fake_pin[38] = HIGH;
+    jog(50);
+    check(last_status().flags & SBP_F_LOCAL, "jog after H: a new session");
+    fake_pin[38] = LOW;
+    fake_adc[JOY_PIN[0]] = 4095;
+    j0 = last_status().servo[0];
+    jog(100);
+    check(last_status().servo[0] > j0, "jog: moves while a button is held");
+    run(250);                                  /* the host stops for 250 ms */
+    j0 = last_status().servo[0];
+    jog(1000);                                 /* then goes on with L alone */
+    st = last_status();
+    check(!(st.flags & SBP_F_LOCAL) && (st.flags & SBP_F_LINK) && st.servo[0] == j0,
+          "jog: after a lost link L alone starts nothing, button and stick held");
+    send("H\n");
+    run(10);
+    jog(300);
+    st = last_status();
+    check((st.flags & SBP_F_LOCAL) && st.servo[0] == j0,
+          "jog: H then L starts a session, but a button held since before moves nothing");
+    fake_pin[38] = HIGH;
+    jog(50);
+    fake_pin[38] = LOW;
+    jog(100);
+    check(last_status().servo[0] > j0, "jog: moves once the buttons were seen released");
+    send("H\n");
+    fake_adc[JOY_PIN[0]] = 2048;
+    fake_pin[38] = HIGH;
+    run(30);
+
     /* resets: after any of them the board knows nothing, and all four outputs are off */
     follow(400, seq, 1200, 900, 900, 1050);
     reboot(ESP_RST_SW);
@@ -462,7 +516,9 @@ int main(int argc, char **argv)
     fake_pwm_fail = true;
     send_j(seq++, 1000, 900, 900, 900);
     run(20);
-    check(unknown && latched, "PWM failure: stop and no pose");
+    check(unknown && latched && all_duty_zero() && !fake_attached[SERVO_PIN[0]] &&
+          !fake_attached[SERVO_PIN[1]] && !fake_attached[SERVO_PIN[2]] && !fake_attached[SERVO_PIN[3]],
+          "PWM failure: stop, no pose, all four outputs detached");
     fake_pwm_fail = false;
     send("R\n");
     run(20);

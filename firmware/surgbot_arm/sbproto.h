@@ -14,8 +14,9 @@
  *     J,<seq>,<s1>,<s2>,<s3>,<s4>   servo targets, tenths of a degree (0..1800)
  *     H[,<seq>]                      hold: freeze the servos where they are. A seq is
  *                                    echoed in jseq, like the seq of a J
- *     L                              local jog: while L keeps coming, a held button
- *                                    lets the sticks move the servos a little
+ *     L                              local jog, only right after an H: while L keeps
+ *                                    coming, a held button lets the sticks move the
+ *                                    servos a little, once all buttons were released
  *     R                              resume after an E-stop (switch released)
  *     P*HH                           the arm stands empty at HOME: bring the servos up, one by one
  *     ?                              print the I line

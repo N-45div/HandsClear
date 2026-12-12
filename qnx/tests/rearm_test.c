@@ -130,6 +130,73 @@ int main(void)
     s.seq++;
     s.flags = SBP_F_CLAMPED;
     check(sb_board_frame(&b, &s) && b.hold == SB_HOLD_LINK, "servo clamp stops motion");
+
+    /* The pose generation: the controller drops its old step whenever it moves. */
+    sb_board_t g = { 0 };
+    sbp_status_t f = { .seq = 1, .ms = 100 };
+    sb_board_frame(&g, &f);
+    uint32_t gen = g.gen;
+    check(gen == 1, "the first frame of a board is a new pose");
+    f.seq++;
+    f.ms += 10;
+    sb_board_frame(&g, &f);
+    check(g.gen == gen, "ordinary frames keep it");
+    sb_board_lost(&g);
+    check(g.gen == gen + 1 && g.hold == SB_HOLD_LINK, "a gap in the frames makes a new one");
+    gen = g.gen;
+    f.seq++;
+    f.ms += 2000;
+    sb_board_frame(&g, &f);
+    check(g.gen == gen && !g.hold, "the frame that ends the gap is a normal one");
+    f.seq++;
+    f.ms = 5;
+    sb_board_frame(&g, &f);
+    check(g.gen == gen + 1, "a reboot between two frames makes a new one");
+    gen = g.gen;
+    f.seq++;
+    f.ms += 10;
+    sb_board_frame(&g, &f);
+    f.seq++;
+    f.ms += 10;
+    f.flags = SBP_F_LINK;
+    sb_board_frame(&g, &f);
+    check(g.gen == gen + 1, "a lost link reported by the board makes a new one");
+    gen = g.gen;
+    f.seq++;
+    f.flags = SBP_F_LINK | SBP_F_UNKNOWN;
+    sb_board_frame(&g, &f);
+    check(g.gen == gen + 1, "and so does an unknown pose, also while the link was already lost");
+    gen = g.gen;
+    f.seq++;
+    sb_board_frame(&g, &f);
+    check(g.gen == gen, "but not every frame while it stays unknown");
+
+    /* Which replies answer a command of this run. */
+    sb_answer_t a;
+    sb_answer_flush(&a, 41);
+    check(!sb_answer_frame(&a, 41, 41) && !sb_answer_frame(&a, 900, 41) &&
+          !sb_answer_frame(&a, 930, 41) && !sb_answer_frame(&a, 40, 41),
+          "a reply to an old number, such as 900 to 930 after a restart at 41, does not count");
+    check(!sb_answer_frame(&a, 42, 41), "nor one to a number not sent yet");
+    check(sb_answer_frame(&a, 42, 60) == 2 && a.answered, "the first reply to a number sent after the floor counts");
+    check(sb_answer_frame(&a, 43, 60) == 1 && sb_answer_frame(&a, 40000, 60) == 1,
+          "later ones count without comparing, also 32768 commands on");
+    sb_answer_flush(&a, 60);
+    check(!sb_answer_frame(&a, 43, 70) && sb_answer_frame(&a, 61, 70) == 2, "a flush asks for a new reply");
+    sb_answer_flush(&a, 65530);
+    check(!sb_answer_frame(&a, 65529, 5) && sb_answer_frame(&a, 65535, 5) == 2,
+          "16-bit wrap: a number after the floor counts");
+    sb_answer_flush(&a, 65530);
+    check(sb_answer_frame(&a, 3, 5) == 2 && (sb_answer_flush(&a, 65530), !sb_answer_frame(&a, 6, 5)),
+          "16-bit wrap: a number past the last sent does not");
+    /* B held since before the reply: no press until it was seen released after it. */
+    sb_rearm_reset(&r);
+    s.joy[0] = s.joy[1] = s.joy[2] = s.joy[3] = 0;
+    neutral(40);
+    sb_rearm_reset(&r);                      /* what the driver does with the first reply */
+    check(frame(need, 1) == SB_WAIT && frame(need, 1) == SB_WAIT, "B held across the reply starts nothing");
+    neutral(30);
+    check(frame(need, 1) == SB_REARM, "and a new press after it does");
     printf("%s\n", fails ? "REARM TEST FAILED" : "rearm test passed");
     return fails ? 1 : 0;
 }

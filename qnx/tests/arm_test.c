@@ -185,8 +185,12 @@ int main(int argc, char **argv)
     close(other);
     CHECK(ctl(DCMD_SB_RELEASE, SB_HOLD_SAFETY) == EOK);
     CHECK(put("rearm\n", 6) == EBUSY);
+    CHECK(state(&st) == EOK);
+    uint32_t before_ctl = st.start_no;
     x.cmd.cmd = st.meas;
     CHECK(devctl(fd, DCMD_SB_XCHG, &x, sizeof(x), NULL) == EOK);
+    /* A controller that connects is a new state of the arm: the number shown before is no good. */
+    CHECK(state(&st) == EOK && st.start_no != 0 && st.start_no != before_ctl);
     /* The job that moves the arm cannot start it. */
     ping();
     CHECK(put("rearm", 5) == EPERM);

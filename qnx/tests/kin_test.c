@@ -158,6 +158,21 @@ int main(void)
     unsetenv("SB_LINKS");
     check(sb_geom_load(&h) != 0, "limits without lengths refused");
 
+    /* The way after a start, from where the arm is now. The sample limits and lengths. */
+    setenv("SB_LINKS", "55,110,120", 1);
+    setenv("SB_LIMITS", "-45,45,45,120,-125,-60", 1);
+    check(sb_geom_load(&h) == 0, "sample numbers loaded");
+    float badp[3], rest[3], high_pose[3], q70[SB_NJ] = { 0, DEG(90), DEG(-70) };
+    float q90rest[SB_NJ] = { 0, DEG(90), DEG(-90) };
+    sb_fk(&h, q90rest, rest);
+    check(sb_way_ok(&h, rest, 130, 50, 90, 24, badp) == 0, "from the rest pose the way to the place is open");
+    sb_fk(&h, q70, high_pose);
+    check(sb_seg_ok(&h, high_pose, high_pose, 1, badp) == 0, "the pose with the elbow at -70 degrees is reachable itself");
+    check(sb_way_ok(&h, high_pose, 130, 50, 90, 24, badp) != 0 && badp[2] > 150,
+          "from shoulder 90 and elbow -70 the way across is refused: the elbow would pass its limit");
+    float under[3] = { 130, 0, 2 };
+    check(sb_way_ok(&h, under, 130, 50, 90, 24, badp) != 0, "from below the table the way is refused");
+
     printf("%s\n", fails ? "KIN TEST FAILED" : "kin test passed");
     return fails ? 1 : 0;
 }

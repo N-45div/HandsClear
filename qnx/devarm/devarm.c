@@ -92,6 +92,7 @@ static struct {
     /* A start press is good for one state of the holds only: the number is
      * new whenever they change and after every stop (see start_refresh). */
     uint32_t    start_no, start_seen, stop_seq, start_stops, start_ctr;
+    uint32_t    ctl_gen, start_ctl;   /* counts controller connections and disconnections */
     sb_shm_t   *sim;
     uint32_t    rng;
     float       tremor_mm;   /* synthetic tremor added to the hand (-T) */
@@ -218,10 +219,9 @@ static struct {
     unsigned joy_invert;               /* bit per axis: A x, A y, B x, B y */
 
     uint64_t tx_ns;
-    uint16_t jseq;
-    uint16_t floor;          /* a frame counts only if it answers a command numbered after this */
-    uint32_t pose_gen;       /* board reports no pose: the controller must start afresh */
-    int      was_unknown;
+    uint16_t jseq;           /* the last number sent, from a random start */
+    sb_answer_t ans;         /* a frame counts only if it answers a number sent after the last hold change */
+    int      silent;         /* no frame for longer than the link allows */
     /* Every status frame since the last exchange. The line delivers them in
      * clumps, and the re-arm gesture must see each one in order. */
     sbp_status_t q[16];
@@ -321,18 +321,21 @@ static void ev_holds_check(void)
 }
 
 /* The number a start press must carry. It is new whenever the holds are not
- * what they were when it was made, and after every stop, so a press that was
+ * what they were when it was made, after every stop and whenever a controller
+ * connects or disconnects, so a press that was
  * refused, delayed or repeated can never start the arm later. Not secret: the
  * screen sends back what it was shown. */
 static void start_refresh(void)
 {
     uint32_t h = g.hold | g.board_hold;
-    if (g.start_no == 0 || h != g.start_seen || g.stop_seq != g.start_stops) {
+    if (g.start_no == 0 || h != g.start_seen || g.stop_seq != g.start_stops ||
+        g.ctl_gen != g.start_ctl) {
         uint64_t x = sb_now_ns() ^ ((uint64_t)++g.start_ctr * 0x9e3779b97f4a7c15ull);
         x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33;
         g.start_no = (uint32_t)x ? (uint32_t)x : 1u;
         g.start_seen = h;
         g.start_stops = g.stop_seq;
+        g.start_ctl = g.ctl_gen;
     }
 }
 
@@ -434,7 +437,7 @@ static void *ser_rx_thread(void *arg)
                 uint32_t before = ser.board.hold;
                 if (sb_board_frame(&ser.board, &st)) {
                     if (ser.rx_ns && now - ser.rx_ns > SBP_LINK_MS * 1000000ull) {
-                        ser.board.hold |= SB_HOLD_LINK;
+                        sb_board_lost(&ser.board);
                     }
                     ser.st = st;
                     ser.rx_ns = now;
@@ -524,11 +527,11 @@ static void ser_update(uint64_t now, int exchange)
     if (age > SBP_LINK_MS * 1000000ull) {
         bh |= SB_HOLD_LINK;
     }
-    int unknown = (st.flags & SBP_F_UNKNOWN) != 0;
-    if (unknown && !ser.was_unknown) {
-        ser.pose_gen++;
+    /* A silent board may be reset and parked before it is heard again. */
+    if (age > SBP_LINK_MS * 1000000ull && !ser.silent) {
+        sb_board_lost(&ser.board);
     }
-    ser.was_unknown = unknown;
+    ser.silent = age > SBP_LINK_MS * 1000000ull;
     if (ser.pending || (bh & ~g.board_hold)) {
         hold_arm(SB_HOLD_REARM);
         sb_rearm_reset(&ser.rearm);
@@ -536,7 +539,7 @@ static void ser_update(uint64_t now, int exchange)
     }
     if (ser.flush) {
         ser.qn = 0;
-        ser.floor = ser.jseq;   /* nor frames still on the line: the board must answer a new number */
+        sb_answer_flush(&ser.ans, ser.jseq);   /* nor frames still on the line: the board must answer a new number */
         ser.flush = 0;
     }
     ser.pending = 0;
@@ -563,8 +566,12 @@ static void ser_update(uint64_t now, int exchange)
     }
     for (unsigned k = 0; exchange && k < ser.qn; k++) {
         const sbp_status_t *f = &ser.q[k];
-        if ((int16_t)((uint16_t)f->jseq - ser.floor) <= 0) {
-            continue;           /* made before the hold was last changed */
+        int answer = sb_answer_frame(&ser.ans, (uint16_t)f->jseq, ser.jseq);
+        if (!answer) {
+            continue;           /* made before the hold was last changed, or not a number of this run */
+        }
+        if (answer == 2) {
+            sb_rearm_reset(&ser.rearm);     /* B must be seen released after this first reply */
         }
         int down = (f->btn & SBP_BTN_B) != 0;
         int action = sb_rearm_frame(&ser.rearm, f, g.hold | bh, g.lease.ctl != NULL);
@@ -646,6 +653,7 @@ static void ser_transmit(uint64_t now)
         ser.board.sent_move = 1;
     } else {
         g.board_hold |= SB_HOLD_LINK;
+        sb_board_lost(&ser.board);
         hold_arm(SB_HOLD_REARM);
         sb_log_rt(SLOG2_WARNING, "move not sent: LINK + REARM");
     }
@@ -703,7 +711,7 @@ static void fill_state(sb_arm_state_t *st)
     st->starts = g.starts;
     st->refused = g.refused;
     st->refused_hold = g.refused_hold;
-    st->pose_gen = ser.pose_gen;
+    st->pose_gen = ser.board.gen;
     st->start_no = start_number();
 }
 
@@ -741,6 +749,8 @@ static int io_close_ocb(resmgr_context_t *ctp, void *reserved, iofunc_ocb_t *ocb
     }
     if (lost & SB_LEASE_CTL_LOST) {
         ev_add(SB_EV_CTL_LOST, g.hold, 0, NULL);
+        g.ctl_gen++;
+        start_refresh();
     }
     if (g.cell == ocb) {
         g.cell = NULL;
@@ -826,6 +836,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
             return EBUSY;
         }
         if (ctl_before != ocb) {
+            g.ctl_gen++;
             sb_rearm_reset(&ser.rearm);
             g.refused_pid = 0;
             sb_log_rt(SLOG2_INFO, "controller connected (pid %d)", (int)ctp->info.pid);
@@ -1241,6 +1252,12 @@ int main(int argc, char **argv)
         }
         ser.grip_open = grip[0];
         ser.grip_closed = grip[1];
+        /* Numbers sent to the board start somewhere new every run: a reply the board kept
+         * from an earlier run is then not taken for one to a number of this run. */
+        uint64_t x = sb_now_ns() ^ ((uint64_t)getpid() << 32);
+        x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33;
+        ser.jseq = (uint16_t)x;
+        sb_answer_flush(&ser.ans, ser.jseq);
         g.cmd = g.meas;
         if (ser_open(dev, baud) != 0) {
             return 1;
