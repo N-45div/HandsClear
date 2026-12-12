@@ -162,7 +162,15 @@ $("estop").onclick = () => send("estop");
 $("reset").onclick = () => send("resume");
 // A press carries the number the arm showed with its last state: the arm takes it only while that
 // state is still the one it is in, so a press cannot wait around and start it later.
-$("start").onclick = () => { if (last && last.ctl.backend === 0) send("rearm" + (last.ctl.start && last.ctl.start[3] ? " " + last.ctl.start[3] : "")); };
+// The number is taken when the press BEGINS (button down, or Enter or Space down) and sent on the click:
+// held down while somebody is inside, it is the number of that moment, which the driver refuses later.
+// A click that began no press has no number and sends nothing. A press is used once.
+let pressed = null;
+const grab = () => { pressed = last && performance.now() - at < 1500 && last.ctl.backend === 0 && last.ctl.start && last.ctl.start[3] || null; };
+$("start").addEventListener("pointerdown", grab);
+$("start").addEventListener("pointercancel", () => { pressed = null; });
+$("start").addEventListener("keydown", e => { if ((e.key === "Enter" || e.key === " ") && !e.repeat) grab(); });
+$("start").onclick = () => { const n = pressed; pressed = null; if (n) send("rearm " + n); };
 document.addEventListener("keydown", e => { if (e.code === "Space" && e.target === document.body) { e.preventDefault(); send("estop"); } });
 
 const cap = n => n === "unknown" ? "Somebody" : n[0].toUpperCase() + n.slice(1);
