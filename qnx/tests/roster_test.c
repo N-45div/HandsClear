@@ -284,10 +284,26 @@ static void two_copies(void)
     sb_roster_enter_v(&a, "maya", "1234", "0a1b2c3d");
     sb_roster_enter_v(&a, "ravi", "5678", "");
     b = a;
-    /* Same twice, or one only, or none. */
+    /* Same twice, or one only (its names and unknown: the other may have
+     * held more), or none. */
     CHECK(sb_roster_merge(&out, &a, 1, &b, 1) == 0 && sb_roster_same(&out, &a));
-    CHECK(sb_roster_merge(&out, &a, 1, &b, 0) == 0 && sb_roster_same(&out, &a));
-    CHECK(sb_roster_merge(&out, &a, 0, &b, 1) == 0 && sb_roster_same(&out, &b));
+    CHECK(sb_roster_merge(&out, &a, 1, &b, 0) == 2 && out.n == 3 && !strcmp(out.who[0].name, "maya") &&
+          !strcmp(out.who[1].name, "ravi") && !strcmp(out.who[2].name, SB_UNKNOWN));
+    CHECK(sb_roster_merge(&out, &a, 0, &b, 1) == 2 && out.n == 3 && !strcmp(out.who[2].name, SB_UNKNOWN));
+    sb_roster_t back1;
+    CHECK(sb_roster_load(&back1, &out, sizeof(out)) == 0 && back1.n == 3);      /* sealed */
+    sb_roster_t one = empty();
+    sb_roster_add_unknown(&one);
+    CHECK(sb_roster_merge(&out, &one, 1, &b, 0) == 2 && out.n == 1);            /* not twice */
+    sb_roster_add_unknown(&one);
+    CHECK(one.n == 1);
+    sb_roster_t fullone = empty();
+    for (int i = 0; i < SB_ROSTER_MAX; i++) {
+        char nm[4] = { 'p', (char)('0' + i), 0 };
+        sb_roster_enter(&fullone, nm, "1234");
+    }
+    sb_roster_add_unknown(&fullone);                                            /* no room: just unknown */
+    CHECK(fullone.n == 1 && !strcmp(fullone.who[0].name, SB_UNKNOWN));
     CHECK(sb_roster_merge(&out, &a, 0, &b, 0) == -1 && out.n == 1 && !strcmp(out.who[0].name, SB_UNKNOWN));
     /* They differ: a person too many is safe, one too few is not. */
     CHECK(sb_roster_leave(&b, "ravi", "5678") == SB_R_OK);
@@ -358,6 +374,228 @@ static void camera_sequences(void)
     CHECK(sb_cam_now(&h, 7010 + SB_CAM_VETO_MS + 1) == SB_CAM_CLEAR);
 }
 
+/* ---- the record on disk, with a failure at every step ---- */
+
+/* A disk in memory. Each file has what is there now (live) and what a power
+ * cut would leave (durable): a rename or an unlink is durable only after the
+ * directory is synced. Operation number FAIL_AT fails, and with FROM_ON all
+ * the ones after it. */
+#define NFILES 4
+static struct disk {
+    struct { char path[32]; int live_ok, dur_ok; sb_roster_t live, dur; } f[NFILES];
+    int op, fail_at, from_on;
+} dk;
+
+static int file_of(const char *path, int make)
+{
+    for (int i = 0; i < NFILES; i++) {
+        if (!strcmp(dk.f[i].path, path)) {
+            return i;
+        }
+    }
+    for (int i = 0; make && i < NFILES; i++) {
+        if (!dk.f[i].path[0]) {
+            snprintf(dk.f[i].path, sizeof(dk.f[i].path), "%s", path);
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int fault(void)
+{
+    int n = dk.op++;
+    return n == dk.fail_at || (dk.from_on && n > dk.fail_at);
+}
+
+static int m_write(void *ctx, const char *path, const sb_roster_t *r)
+{
+    (void)ctx;
+    int i = file_of(path, 1);
+    if (fault()) {
+        memset(&dk.f[i].live, 0xa5, sizeof(dk.f[i].live));      /* a torn file */
+        dk.f[i].live_ok = 0;
+        return -1;
+    }
+    dk.f[i].live = *r;
+    dk.f[i].live_ok = 1;
+    return 0;
+}
+
+static int m_rename(void *ctx, const char *from, const char *to)
+{
+    (void)ctx;
+    int a = file_of(from, 0), b = file_of(to, 1);
+    if (fault() || a < 0) {
+        return -1;
+    }
+    dk.f[b].live = dk.f[a].live;
+    dk.f[b].live_ok = dk.f[a].live_ok;
+    dk.f[a].live_ok = 0;
+    return 0;
+}
+
+static int m_sync(void *ctx, const char *path)
+{
+    (void)ctx; (void)path;
+    if (fault()) {
+        return -1;
+    }
+    for (int i = 0; i < NFILES; i++) {
+        dk.f[i].dur = dk.f[i].live;
+        dk.f[i].dur_ok = dk.f[i].live_ok;
+    }
+    return 0;
+}
+
+static int m_unlink(void *ctx, const char *path)
+{
+    (void)ctx;
+    int i = file_of(path, 0);
+    if (fault()) {
+        return -1;
+    }
+    if (i >= 0) {
+        dk.f[i].live_ok = 0;
+    }
+    return 0;
+}
+
+static const sb_disk_t mdisk = { m_write, m_rename, m_sync, m_unlink, NULL };
+
+static void put_both(const sb_roster_t *r)
+{
+    memset(&dk, 0, sizeof(dk));
+    sb_roster_t t = *r;
+    sb_roster_seal(&t);
+    for (int i = 0; i < 2; i++) {
+        snprintf(dk.f[i].path, sizeof(dk.f[i].path), i ? "r.2" : "r");
+        dk.f[i].live = dk.f[i].dur = t;
+        dk.f[i].live_ok = dk.f[i].dur_ok = 1;
+    }
+    dk.fail_at = -1;
+}
+
+/* What a restart reads: live files; after a power cut: durable ones. With the
+ * note of an unsaved record, unknown too, as cell.c load() does. */
+static sb_roster_t reload(int power_cut, int note)
+{
+    sb_roster_t c[2], out;
+    int ok[2];
+    for (int i = 0; i < 2; i++) {
+        int k = file_of(i ? "r.2" : "r", 0);
+        ok[i] = k >= 0 && (power_cut ? dk.f[k].dur_ok : dk.f[k].live_ok);
+        if (ok[i]) {
+            const sb_roster_t *p = power_cut ? &dk.f[k].dur : &dk.f[k].live;
+            ok[i] = sb_roster_load(&c[i], p, sizeof(*p)) == 0;
+        }
+    }
+    sb_roster_merge(&out, &c[0], ok[0], &c[1], ok[1]);
+    if (note) {
+        sb_roster_add_unknown(&out);
+    }
+    return out;
+}
+
+static int has(const sb_roster_t *r, const char *name)
+{
+    for (uint32_t i = 0; i < r->n; i++) {
+        if (!strcmp(r->who[i].name, name)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void on_disk(void)
+{
+    sb_roster_t both = empty(), only = empty(), more = empty();
+    sb_roster_enter(&both, "maya", "1234");
+    sb_roster_enter(&both, "ravi", "5678");
+    sb_roster_enter(&only, "ravi", "5678");
+    more = both;
+    sb_roster_enter(&more, "zoe", "1357");
+    int replaced;
+
+    /* Nothing fails: all agree, with and without a power cut. */
+    put_both(&both);
+    CHECK(sb_store_save(&mdisk, "r", &more, &replaced) == 0 && dk.op == 6 && replaced);
+    for (int cut = 0; cut < 2; cut++) {
+        sb_roster_t r = reload(cut, 0);
+        CHECK(r.n == 3 && has(&r, "zoe"));
+    }
+
+    /* Maya signs out, and one step fails: the failing one, or all from there
+     * on. Told "stays inside" (negative): both are still on the list after a
+     * restart and after a power cut. Told "out" (not negative): ravi is. */
+    for (int from_on = 0; from_on < 2; from_on++) {
+        for (int step = 0; step < 12; step++) {
+            put_both(&both);
+            dk.fail_at = step;
+            dk.from_on = from_on;
+            int rc = sb_store_shrink(&mdisk, "r", &only, &both);
+            dk.fail_at = -1;
+            for (int cut = 0; cut < 2; cut++) {
+                sb_roster_t r = reload(cut, 0);
+                if (rc < 0 && (!has(&r, "maya") || !has(&r, "ravi"))) {
+                    printf("FAIL maya vanished: step %d from_on %d cut %d rc %d\n", step, from_on, cut, rc);
+                    fails++;
+                }
+                if (!has(&r, "ravi")) {
+                    printf("FAIL ravi vanished: step %d from_on %d cut %d\n", step, from_on, cut);
+                    fails++;
+                }
+            }
+            if (step >= 6 && !from_on) {
+                CHECK(rc == 0);         /* the failure came after, in the write-back: not needed */
+            }
+            if (step == 5 && !from_on) {
+                CHECK(rc == SB_SAVE_LATE);      /* only the last directory sync failed: out */
+            }
+            if (step == 4) {
+                CHECK(rc < 0);          /* the second rename failed */
+            }
+        }
+    }
+
+    /* Zoe comes in and the write fails: strict, any step; then the keeper
+     * gives up one copy. Everybody told "inside" before is still there, and
+     * unknown with them, with or without the note and after a power cut. */
+    for (int from_on = 0; from_on < 2; from_on++) {
+        for (int step = 0; step < 6; step++) {
+            for (int give_up_fails = 0; give_up_fails < 2; give_up_fails++) {
+                put_both(&both);
+                dk.fail_at = step;
+                dk.from_on = from_on;
+                int rc = sb_store_save(&mdisk, "r", &more, &replaced);
+                CHECK(rc != 0);
+                dk.fail_at = give_up_fails ? dk.op : -1;     /* the unlink fails, too */
+                dk.from_on = 0;
+                int ul = sb_store_give_up(&mdisk, "r");
+                CHECK((ul != 0) == give_up_fails);
+                dk.fail_at = -1;
+                for (int cut = 0; cut < 2; cut++) {
+                    for (int note = 0; note < 2; note++) {
+                        sb_roster_t r = reload(cut, note);
+                        if (!has(&r, "maya") || !has(&r, "ravi")) {
+                            printf("FAIL names lost: step %d from_on %d cut %d note %d\n", step, from_on, cut, note);
+                            fails++;
+                        }
+                        if (!give_up_fails && !has(&r, SB_UNKNOWN)) {
+                            printf("FAIL no unknown: step %d from_on %d cut %d note %d\n", step, from_on, cut, note);
+                            fails++;
+                        }
+                    }
+                }
+                /* A later good write makes everything equal again. */
+                CHECK(sb_store_save(&mdisk, "r", &more, &replaced) == 0);
+                sb_roster_t r = reload(1, 0);
+                CHECK(r.n == 3 && !has(&r, SB_UNKNOWN));
+            }
+        }
+    }
+}
+
 int main(void)
 {
     not_knowing_is_occupied();
@@ -370,6 +608,7 @@ int main(void)
     camera_sequences();
     visits();
     old_files();
+    on_disk();
     two_copies();
     printf(fails ? "roster_test: %d FAILED\n" : "roster_test: all passed\n", fails);
     return fails != 0;

@@ -59,7 +59,6 @@ static struct {
     int          arm_fd;
     uint32_t     told;              /* last hold bits the driver accepted */
     int          unsaved;           /* the file does not say what we know */
-    int          touched;           /* the last save may have replaced a copy on disk */
     uint64_t     retry_ms;
     int          refused;           /* the driver listens to another keeper */
     /* Wrong codes, for each person on the list. Only that person's own code,
@@ -106,58 +105,58 @@ static void say(int severity, const char *fmt, const char *a, const char *b)
 
 /* ---- the record ---- */
 
-/* One copy of the record: written whole under another name, then given its
- * name, and counted only once the directory is on the disk too. The old copy
- * stays whole until the new one takes its name. */
-static int save_one(const char *path, const sb_roster_t *r)
+/* The disk, for sb_store_* (common/roster.c). */
+static int d_write(void *ctx, const char *path, const sb_roster_t *r)
 {
-    sb_roster_t t = *r;
-    char tmp[256];
-    snprintf(tmp, sizeof(tmp), "%s.new", c.file);
-    sb_roster_seal(&t);
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    (void)ctx;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd == -1) {
         return -1;
     }
-    int ok = write(fd, &t, sizeof(t)) == (ssize_t)sizeof(t) && fsync(fd) == 0;
+    int ok = write(fd, r, sizeof(*r)) == (ssize_t)sizeof(*r) && fsync(fd) == 0;
+    int e = errno;
     ok = close(fd) == 0 && ok;
-    if (!ok || rename(tmp, path) != 0) {
-        return -1;
-    }
-    c.touched = 1;              /* from here on the disk may say something new */
+    errno = e;
+    return ok ? 0 : -1;
+}
+
+static int d_rename(void *ctx, const char *from, const char *to)
+{
+    (void)ctx;
+    return rename(from, to);
+}
+
+static int d_sync_dir(void *ctx, const char *path)
+{
+    (void)ctx;
     char dir[256];
     snprintf(dir, sizeof(dir), "%s", path);
     char *slash = strrchr(dir, '/');
     strcpy(slash ? (slash == dir ? slash + 1 : slash) : dir, slash ? "" : ".");
-    fd = open(dir, O_RDONLY);
+    int fd = open(dir, O_RDONLY);
     if (fd == -1) {
         return -1;
     }
-    ok = fsync(fd) == 0;
+    int ok = fsync(fd) == 0;
     int e = errno;
     close(fd);
     errno = e;
     return ok ? 0 : -1;
 }
 
-static void second_copy(char *out, size_t cap)
+static int d_unlink(void *ctx, const char *path)
 {
-    snprintf(out, cap, "%s.2", c.file);
+    (void)ctx;
+    return unlink(path) == 0 || errno == ENOENT ? 0 : -1;
 }
 
-/* The record is kept twice, one after the other, so that at every moment one
- * copy is whole: the first copy is written and synced, then the second. A
- * failure after the first rename leaves the two different on disk, and at
- * start-up different copies mean both lists (see sb_roster_merge). */
+static const sb_disk_t disk = { d_write, d_rename, d_sync_dir, d_unlink, NULL };
+
+/* Both copies, every sync: coming in, and the keeper's first record. */
 static int save(const sb_roster_t *r)
 {
-    char two[256];
-    second_copy(two, sizeof(two));
-    c.touched = 0;
-    if (save_one(c.file, r) != 0) {
-        return -1;
-    }
-    return save_one(two, r);
+    int replaced;
+    return sb_store_save(&disk, c.file, r, &replaced) == 0 ? 0 : -1;
 }
 
 /* Write down what we know. While that fails the arm stays held, and whoever
@@ -189,12 +188,10 @@ static int record(void)
         } else {
             sb_log_rt(SLOG2_ERROR, "no note in shared memory either");
         }
-        char two[256];
-        second_copy(two, sizeof(two));
-        if ((unlink(c.file) != 0 && errno != ENOENT) || (unlink(two) != 0 && errno != ENOENT)) {
+        if (sb_store_give_up(&disk, c.file) != 0) {
             /* A disk that turned read-only: the old record outlives a reboot.
              * Nobody was told "signed in" since (docs/security-policy.md). */
-            sb_log_rt(SLOG2_ERROR, "the old record could not be removed");
+            sb_log_rt(SLOG2_ERROR, "the old record could not be made to say unknown");
         }
         sb_log_rt(SLOG2_ERROR, "cannot write the record: %s. The arm stays held", strerror(e));
     }
@@ -218,23 +215,24 @@ static int read_copy(const char *path, sb_roster_t *r)
 static void load(void)
 {
     sb_roster_t a, b;
-    int a_ok = 0, b_ok = 0, how;
-    int fd = shm_open(UNSAVED, O_RDONLY, 0);
+    char two[256];
+    int fd = shm_open(UNSAVED, O_RDONLY, 0), how;
+    snprintf(two, sizeof(two), "%s.2", c.file);
+    how = sb_roster_merge(&c.roster, &a, read_copy(c.file, &a), &b, read_copy(two, &b));
     if (fd != -1) {
-        close(fd);              /* the last keeper could not write all it knew */
-    } else {
-        char two[256];
-        second_copy(two, sizeof(two));
-        a_ok = read_copy(c.file, &a);
-        b_ok = read_copy(two, &b);
+        /* The last keeper could not write all it knew: whatever can be read,
+         * and somebody who is not written down. */
+        close(fd);
+        sb_roster_add_unknown(&c.roster);
     }
-    how = sb_roster_merge(&c.roster, &a, a_ok, &b, b_ok);
     ev(SB_EV_CELL_START, "", c.roster.n, how < 0 ? 0 : 1);
     for (uint32_t i = 0; i < c.roster.n; i++) {
         ev(SB_EV_LISTED, c.roster.who[i].name, 0, 0);
     }
     if (how < 0) {
         say(SLOG2_WARNING, "no valid record%s%s: somebody may be inside", "", "");
+    } else if (how == 2) {
+        say(SLOG2_WARNING, "only one copy of the record can be read%s%s: its names, and somebody unknown", "", "");
     } else if (how > 0) {
         say(SLOG2_WARNING, "the two copies of the record differ%s%s: everybody on either is inside", "", "");
     } else if (c.roster.n) {
@@ -414,18 +412,18 @@ static int request(resmgr_context_t *ctp, const char *line)
         }
     } else {
         /* Going out: the person is inside until the record says otherwise. */
-        if (save(&next) != 0) {
-            /* A copy may have been replaced, so the disk may already say
-             * "gone" though the answer is no. Write what we know again, once;
-             * if that fails too nothing is lost: the other copy still has
-             * him, and two copies that differ mean both lists. If no copy was
-             * replaced the disk is right as it is, and is left alone. */
-            if (c.touched) {
-                (void)save(&c.roster);
-            }
+        /* Out counts once the second copy has its new name, whatever the
+         * last sync says. Before that the second copy still has him, and so
+         * "stays inside" is true now and after a restart; the first copy may
+         * say "gone", and two copies that differ mean both lists. */
+        int saved = sb_store_shrink(&disk, c.file, &next, &c.roster);
+        if (saved < 0) {
             ev(SB_EV_SAVE_FAILED, name, 2, 0);
             say(SLOG2_ERROR, "%s stays inside: the record cannot be written%s", name, "");
             return EIO;
+        }
+        if (saved == SB_SAVE_LATE) {
+            sb_log_rt(SLOG2_WARNING, "out is written, the last directory sync failed: if that is lost, he is back on the list");
         }
         c.roster = next;
         tell_driver();

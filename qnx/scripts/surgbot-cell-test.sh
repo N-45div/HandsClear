@@ -150,8 +150,8 @@ mkdir $R.new
 cell out ravi 1357; cell in lena 8642
 die cell; gone /dev/cell; rmdir $R.new
 bg $B/cell -N -f $R; sleep 0.5
-check "killed before it could write: unknown"      inside "1 unknown"
-cell override unknown
+check "killed before it could write: ravi and unknown" inside "2 ravi unknown"
+cell override unknown; cell out ravi 1357
 
 echo "== the new record takes its name, then the directory cannot be synced"
 # A keeper with its own user in a directory it may write and search but not
@@ -204,8 +204,8 @@ cell out vera 8642
 rm -f $R.a
 die cell; gone /dev/cell; rm -f $R
 bg $B/cell -N -f $R; sleep 0.5
-check "only the second copy is left: it is used"   inside "1 maya"
-cell out maya 2468
+check "only the second copy is left: its names and unknown" inside "2 maya unknown"
+cell out maya 2468; cell override unknown
 
 echo "== a visit ends only by its own id"
 cell in vera 8642 0a1b2c3d

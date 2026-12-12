@@ -1,6 +1,7 @@
 /* roster.c - see roster.h. */
 #include "roster.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -179,19 +180,35 @@ int sb_roster_same(const sb_roster_t *a, const sb_roster_t *b)
     return 1;
 }
 
+void sb_roster_add_unknown(sb_roster_t *r)
+{
+    if (find(r, SB_UNKNOWN) >= 0) {
+        return;
+    }
+    if (r->n >= SB_ROSTER_MAX) {
+        sb_roster_init_unknown(r);
+        return;
+    }
+    set(&r->who[r->n++], SB_UNKNOWN, "", "");
+    r->seq++;
+    sb_roster_seal(r);
+}
+
 int sb_roster_merge(sb_roster_t *out, const sb_roster_t *a, int a_ok, const sb_roster_t *b, int b_ok)
 {
     if (!a_ok && !b_ok) {
         sb_roster_init_unknown(out);
         return -1;
     }
-    if (!b_ok || (a_ok && sb_roster_same(a, b))) {
+    if (a_ok && b_ok && sb_roster_same(a, b)) {
         *out = *a;
         return 0;
     }
-    if (!a_ok) {
-        *out = *b;
-        return 0;
+    if (!a_ok || !b_ok) {
+        /* The one that could not be read may have held more. */
+        *out = a_ok ? *a : *b;
+        sb_roster_add_unknown(out);
+        return 2;
     }
     sb_roster_t u = *a;
     for (uint32_t i = 0; i < b->n; i++) {
@@ -369,4 +386,66 @@ int sb_cam_person(const sb_cam_t *c, uint64_t now_ms)
         }
     }
     return newest - first >= SB_CAM_HAND_MS;
+}
+
+/* ---- the record on disk ---- */
+
+static void copy_names(const char *file, char *tmp, char *two, size_t cap)
+{
+    snprintf(tmp, cap, "%s.new", file);
+    snprintf(two, cap, "%s.2", file);
+}
+
+/* One copy: written whole under another name, then given its name, and
+ * counted only once the directory is on the disk too. The old copy stays
+ * whole until the new one takes its name. *named: the new name is taken. */
+static int put(const sb_disk_t *d, const char *path, const char *tmp, const sb_roster_t *r, int *named)
+{
+    *named = 0;
+    if (d->write_new(d->ctx, tmp, r) != 0 || d->rename(d->ctx, tmp, path) != 0) {
+        return -1;
+    }
+    *named = 1;
+    return d->sync_dir(d->ctx, path);
+}
+
+int sb_store_save(const sb_disk_t *d, const char *file, const sb_roster_t *r, int *replaced)
+{
+    sb_roster_t t = *r;
+    char tmp[256], two[256];
+    int named;
+    copy_names(file, tmp, two, sizeof(tmp));
+    sb_roster_seal(&t);
+    *replaced = 0;
+    if (put(d, file, tmp, &t, &named) != 0) {
+        *replaced = named;
+        return -1;
+    }
+    *replaced = 1;
+    if (put(d, two, tmp, &t, &named) != 0) {
+        return named ? SB_SAVE_LATE : -1;
+    }
+    return 0;
+}
+
+int sb_store_shrink(const sb_disk_t *d, const char *file, const sb_roster_t *next, const sb_roster_t *old)
+{
+    int replaced, rc = sb_store_save(d, file, next, &replaced);
+    if (rc < 0 && replaced) {
+        int e = errno;
+        (void)sb_store_save(d, file, old, &replaced);
+        errno = e;
+    }
+    return rc;
+}
+
+int sb_store_give_up(const sb_disk_t *d, const char *file)
+{
+    char tmp[256], two[256];
+    copy_names(file, tmp, two, sizeof(tmp));
+    if (d->unlink(d->ctx, two) != 0) {
+        return -1;
+    }
+    (void)d->sync_dir(d->ctx, two);         /* so that a power cut does not bring it back */
+    return 0;
 }
