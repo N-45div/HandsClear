@@ -321,7 +321,10 @@ class Fault(Exception):
 
 
 # How far calibration may move each joint from the pose it starts in (tenths of a degree).
-CAL_SPAN = [500, 300, 400, 400]
+# Shoulder 50: from the rest pose (upper arm up, forearm level) a shoulder 50 degrees forward
+# leaves the jaws at base_h + l1 sin 40 - l2 sin 50 = 55 + 71 - 92 = 34 mm over the table with
+# the sample lengths 55, 110, 120. A longer forearm sinks lower: the tool says so when it asks.
+CAL_SPAN = [500, 500, 400, 400]
 RAMP = 3                      # tenths of a degree per 20 ms tick: 15 degrees a second
 SLOTS = {"base": 42, "shoulder": 41, "elbow": 47, "gripper": 21}   # GPIO of servo slot 1..4
 
@@ -532,7 +535,10 @@ def calibrate(a, b):
               "or FORWARD?  b/f: ", ("b", "f"))
     d.goto(i, m["v"])
     lim = d.jog(i, LH, "Lean it slowly each way, only to just before the arm or gripper would "
-                "come near the base or table, mark [ and ].")
+                "come near the base or table, mark [ and ].\nWatch the jaws: leaning forward lowers "
+                "them. The sample arm (55, 110, 120 mm) is still 3 cm over the table after 50 degrees;\n"
+                "a longer forearm or a shorter upper arm is not. Mark the limit while the jaws "
+                "are at least 3 cm over the table.")
     d.goto(i, m["v"])
     cal["shoulder"] = {"vert": m["v"], "back_is_plus": s == "b",
                        "lo": min(lim.values()), "hi": max(lim.values())}

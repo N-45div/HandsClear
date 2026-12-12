@@ -6,6 +6,7 @@ No COM port is opened. The board and the keyboard are replaced by fakes.
 import contextlib
 import io
 import json
+import math
 import os
 import sys
 import tempfile
@@ -137,8 +138,18 @@ def test_calib_order():
           "a wrong word at the confirmation asks again")
 
 
+def test_shoulder_span():
+    # From the rest pose (upper arm up, forearm level) the shoulder may lean 50 degrees forward.
+    # The jaws are then at base_h + l1 sin 40 - l2 sin 50 over the table, with the sample lengths.
+    check(armlink.CAL_SPAN[1] == 500, "shoulder span is 50 degrees")
+    base_h, l1, l2 = 55, 110, 120
+    z = base_h + l1 * math.sin(math.radians(40)) + l2 * math.sin(math.radians(40 - 90))
+    check(z > 30, "with the sample lengths the jaws stay %.0f mm over the table at 50 degrees" % z)
+
+
 if __name__ == "__main__":
     test_jog()
     test_getkey_windows()
     test_calib_order()
+    test_shoulder_span()
     print("armlink test passed")
