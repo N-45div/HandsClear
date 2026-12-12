@@ -66,12 +66,15 @@ aside { display: grid; grid-template-rows: auto auto 1fr; gap: 14px; min-width: 
 .box { background: var(--card); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; min-width: 0; }
 .box h2 { margin: 0; padding: 8px 14px 7px; font-size: 19px; font-weight: 700; display: flex; justify-content: space-between; gap: 12px; }
 .box h2 span { font: 650 16px/1.5 "Segoe UI", system-ui, sans-serif; color: var(--dim); } .box h2 .not { color: var(--stop); } .box h2 .yes { color: var(--go); }
-#view, .noview { display: block; width: 100%; height: clamp(180px, 25vh, 400px); background: #20252a; object-fit: contain; }
+#view, .noview { display: block; width: 100%; height: clamp(160px, 21vh, 400px); background: #20252a; object-fit: contain; }
 .noview { display: grid; place-items: center; color: #c6ced6; }
-canvas { display: block; width: 100%; height: clamp(150px, 20vh, 320px); background: #fff; }
-#log { list-style: none; margin: 0; padding: 0 14px 8px; font-size: 16px; }
+canvas { display: block; width: 100%; height: clamp(140px, 18vh, 320px); background: #fff; }
+.box.what { display: flex; flex-direction: column; }
+#log { list-style: none; margin: 0; padding: 0 14px 8px; font-size: 16px; flex: 1; min-height: 0; overflow-y: auto; }   /* newest on top, the oldest scroll */
 #log li { display: flex; gap: 12px; padding: 4px 0; border-top: 1px solid #e4e6e7; }
-#log time { color: var(--dim); font-variant-numeric: tabular-nums; } #log .bad { color: var(--stop); font-weight: 650; }
+#log time { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; } #log .bad { color: var(--stop); font-weight: 650; }
+#log small { margin-left: auto; padding-left: 8px; color: var(--dim); font-size: 14px; white-space: nowrap; }
+#before { margin: 0 14px 6px; padding: 5px 10px; border-left: 6px solid var(--tag); background: #fff; font-size: 16px; font-weight: 650; }
 
 footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; margin-top: 14px; padding: 10px 28px 12px; background: var(--steel); color: #dfe3e6; font-size: 15px;
          position: sticky; bottom: 0; z-index: 2; }      /* STOP never scrolls away */
@@ -135,7 +138,7 @@ footer a { color: inherit; } #facts { margin-left: auto; opacity: .85; }
     <div class="box cam"><h2>Camera AI<span id="camSays"></span></h2>
       <img id="view" alt="Camera view of the cell" hidden><div class="noview" id="noview">No picture</div></div>
     <div class="box"><h2>Arm<span id="armSays"></span></h2><canvas id="arm" aria-label="The arm from above and from the side"></canvas></div>
-    <div class="box"><h2>What happened</h2><ol id="log"></ol></div>
+    <div class="box what"><h2>What happened<span id="hsaves"></span></h2><p id="before" hidden></p><ol id="log"></ol></div>
   </aside>
 </main>
 
@@ -196,10 +199,38 @@ function why(d) {
   return "The safety monitor holds the arm.";
 }
 
+/* What happened. The action diary on the QNX machine is the record: it is in the
+   packet as "history", saved on its disk, and it is still there after a restart.
+   Only while the packet has none ("history" is null) does this screen keep a list of
+   its own, from the changes it sees. */
+const mine = [];
 function log(text, bad) {
-  const li = document.createElement("li"), t = document.createElement("time"), s = document.createElement("span");
-  t.textContent = new Date().toLocaleTimeString([], { hour12: false }); s.textContent = text; if (bad) s.className = "bad";
-  li.append(t, s); $("log").prepend(li); while ($("log").children.length > 4) $("log").lastChild.remove();
+  mine.unshift({ at: new Date().toLocaleTimeString([], { hour12: false }), text, bad }); mine.length = Math.min(mine.length, 4);
+}
+const ago = ms => ms < 1500 ? "now" : ms < 90000 ? Math.round(ms / 1000) + " s ago" : ms < 5400000 ? Math.round(ms / 60000) + " min ago" : Math.round(ms / 3600000) + " h ago";
+let drawn = null;
+function drawLog(d) {
+  const hs = d.history, box = $("log");
+  const rows = hs ? hs.slice().reverse().map(h => ({ key: "h" + h.n, at: h.before ? "before restart" : ago(d.t - h.t), text: h.text, bad: h.bad, no: "#" + h.n }))
+                  : mine.map((m, i) => ({ key: "m" + m.at + m.text + i, at: m.at, text: m.text, bad: m.bad, no: "" }));
+  const key = rows.map(r => r.key).join();
+  if (key !== drawn) {
+    drawn = key; box.textContent = "";
+    for (const r of rows) {
+      const li = document.createElement("li"), t = document.createElement("time"), s = document.createElement("span"), n = document.createElement("small");
+      t.textContent = r.at; s.textContent = r.text; n.textContent = r.no; if (r.bad) s.className = "bad";
+      li.append(t, s, n); box.append(li);
+    }
+  } else if (hs) rows.forEach((r, i) => box.children[i].firstChild.textContent = r.at);
+  $("hsaves").textContent = hs && d.hsaved === 0 ? "not saved yet" : ""; $("hsaves").className = hs && d.hsaved === 0 ? "not" : "";
+  // Said only when the saved history and the saved list agree: the last start before the restart was
+  // refused because of people, and some of those people are on the list now.
+  const pre = hs && d.pre, now = names(d.cell);
+  if (pre && (pre.h & PEOPLE)) {
+    const same = now.filter(n => pre.text.includes(cap(n)));
+    $("before").textContent = "Before the restart: start refused." + (same.length ? ` ${list(same)} ${same.length > 1 ? "are" : "is"} still on the list.` : "");
+    $("before").hidden = false;
+  } else $("before").hidden = true;
 }
 
 function watch(d) {                      // turn changes into plain sentences
@@ -292,7 +323,7 @@ function drawArm(d) {
   }
 }
 
-new EventSource("/events").onmessage = m => { try { last = JSON.parse(m.data); } catch { return; } at = performance.now(); watch(last); };
+new EventSource("/events").onmessage = m => { try { last = JSON.parse(m.data); } catch { return; } at = performance.now(); watch(last); drawLog(last); };
 (function frame() {
   if (performance.now() - at > 1500) {
     if (last) { document.body.classList.remove("go", "stop", "wait"); $("state").textContent = "No contact"; $("why").textContent = "This screen has lost the cell. Treat it as occupied.";

@@ -230,6 +230,136 @@ static void put_cell(void)
     put("]},");
 }
 
+/* ---- the action diary, from a thread of its own ----
+ * /dev/history is read here and nowhere else. If the diary hangs, only this
+ * thread waits; the packet goes out with "history":null. Nothing in this file
+ * that stops, holds or moves the arm reads it. */
+#define HIST_SHOW 8
+static struct {
+    pthread_mutex_t mu;
+    struct {
+        unsigned n, boot, bad, hold;
+        unsigned long long ms;
+        char kind[12];
+        char text[200];
+    } e[HIST_SHOW];
+    int      count;
+    unsigned boot;
+    int      state;             /* 1 saved, 2 being written, 0 not saved */
+    int      pre;               /* the last start before the restart was refused: entry in prerow */
+    struct { unsigned n, hold; char text[200]; } prerow;
+    uint64_t at_ns;
+} hist = { .mu = PTHREAD_MUTEX_INITIALIZER };
+
+static void *hist_thread(void *arg)
+{
+    (void)arg;
+    sb_thread_name("history-client");
+    static char buf[16384];
+    for (;;) {
+        size_t len = 0;
+        int fd = open(SB_HISTORY_PATH, O_RDONLY);
+        if (fd != -1) {
+            ssize_t r;
+            while (len < sizeof(buf) - 1 && (r = read(fd, buf + len, sizeof(buf) - 1 - len)) > 0) {
+                len += (size_t)r;
+            }
+            close(fd);
+        }
+        buf[len] = '\0';
+        pthread_mutex_lock(&hist.mu);
+        if (len && !strncmp(buf, "history", 7)) {
+            char *save = NULL;
+            int state = strstr(buf, "history  saved\n") == buf ? 1 : strstr(buf, "history  saving\n") == buf ? 2 : 0;
+            unsigned boot = 0;
+            int count = 0, dec_refused = 0;
+            unsigned dec_boot = 0;
+            struct { unsigned n, hold; char text[200]; } dec = { 0, 0, "" };
+            struct { unsigned n, boot, bad, hold; unsigned long long ms; char kind[12]; char text[200]; } row[HIST_SHOW];
+            for (char *l = strtok_r(buf, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
+                unsigned long long now;
+                if (sscanf(l, "now %llu boot %u", &now, &boot) == 2) {
+                    continue;
+                }
+                unsigned n, b, bad, hold;
+                unsigned long long ms;
+                char kind[12];
+                int at = 0;
+                if (sscanf(l, "%u %u %llu %u %11s %x %n", &n, &b, &ms, &bad, kind, &hold, &at) >= 6 && at > 0) {
+                    if (count == HIST_SHOW) {
+                        memmove(&row[0], &row[1], sizeof(row[0]) * (HIST_SHOW - 1));
+                        count--;
+                    }
+                    if (!strcmp(kind, "refused") || !strcmp(kind, "started")) {
+                        dec_refused = kind[0] == 'r';       /* the newest decision to start */
+                        dec_boot = b;
+                        dec.n = n; dec.hold = hold;
+                        snprintf(dec.text, sizeof(dec.text), "%s", l + at);
+                    }
+                    row[count].n = n; row[count].boot = b; row[count].bad = bad ? 1 : 0;
+                    row[count].hold = hold; row[count].ms = ms;
+                    snprintf(row[count].kind, sizeof(row[0].kind), "%s", kind);
+                    snprintf(row[count].text, sizeof(row[0].text), "%s", l + at);
+                    count++;
+                }
+            }
+            memcpy(hist.e, row, sizeof(hist.e));
+            hist.count = count;
+            hist.boot = boot;
+            hist.state = state;
+            hist.pre = dec_refused && dec_boot < boot;
+            hist.prerow.n = dec.n; hist.prerow.hold = dec.hold;
+            memcpy(hist.prerow.text, dec.text, sizeof(dec.text));
+            hist.at_ns = sb_now_ns();
+        } else {
+            hist.count = -1;
+        }
+        pthread_mutex_unlock(&hist.mu);
+        usleep(200000);
+    }
+    return NULL;
+}
+
+/* "history": the last entries, oldest first, or null when /dev/history is not there. */
+static void put_history(void)
+{
+    pthread_mutex_lock(&hist.mu);
+    int n = hist.count;
+    if (n < 0 || !hist.at_ns || sb_now_ns() - hist.at_ns > 2000000000ull) {
+        pthread_mutex_unlock(&hist.mu);
+        put("\"history\":null,");
+        return;
+    }
+    put("\"hsaved\":%d,", hist.state);
+    if (hist.pre) {
+        char text[sizeof(hist.prerow.text)];
+        snprintf(text, sizeof(text), "%s", hist.prerow.text);
+        for (char *p = text; *p; p++) {
+            if (*p == '"' || *p == '\\' || (unsigned char)*p < ' ' || (unsigned char)*p > 126) {
+                *p = '?';
+            }
+        }
+        put("\"pre\":{\"n\":%u,\"h\":%u,\"text\":\"%s\"},", hist.prerow.n, hist.prerow.hold, text);
+    } else {
+        put("\"pre\":null,");
+    }
+    put("\"history\":[");
+    for (int i = 0; i < n; i++) {
+        char text[sizeof(hist.e[0].text)];
+        snprintf(text, sizeof(text), "%s", hist.e[i].text);
+        for (char *p = text; *p; p++) {
+            if (*p == '"' || *p == '\\' || (unsigned char)*p < ' ' || (unsigned char)*p > 126) {
+                *p = '?';
+            }
+        }
+        put("%s{\"n\":%u,\"t\":%llu,\"text\":\"%s\",\"bad\":%u,\"before\":%d,\"k\":\"%s\",\"h\":%u}",
+            i ? "," : "", hist.e[i].n, hist.e[i].ms, text, hist.e[i].bad,
+            hist.e[i].boot < hist.boot ? 1 : 0, hist.e[i].kind, hist.e[i].hold);
+    }
+    pthread_mutex_unlock(&hist.mu);
+    put("],");
+}
+
 static pid_t controller(void)
 {
     sb_arm_state_t st;
@@ -335,7 +465,8 @@ int main(int argc, char **argv)
     sb_set_prio(SCHED_RR, SB_PRIO_TELEMETRY);
 
     pthread_t tid;
-    if (pthread_create(&tid, NULL, cell_thread, NULL) != 0) {
+    if (pthread_create(&tid, NULL, cell_thread, NULL) != 0 ||
+        pthread_create(&tid, NULL, hist_thread, NULL) != 0) {
         fprintf(stderr, "telemetry: no thread\n");
         return 1;
     }
@@ -425,6 +556,7 @@ int main(int argc, char **argv)
         pos = 0;
         put("{\"v\":1,\"t\":%llu,", (unsigned long long)(sb_now_ns() / 1000000ull));
         put_cell();
+        put_history();
         put("\"ctl\":{\"pid\":%d,\"prio\":%d,\"precise\":%u,\"cyc\":%llu,\"miss\":%llu,",
             up ? arm.ctl_pid : 0, snap.ctl_prio, snap.ctl_timer_precise,
             (unsigned long long)snap.cycles, (unsigned long long)snap.misses);
