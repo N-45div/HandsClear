@@ -155,8 +155,8 @@ static int cycle_check(const cycle_t *c, const sb_geom_t *g)
         for (int k = 0; k <= 512; k++) {
             for (int j = 0; j < 3; j++) p[j] = a[j] + (b[j] - a[j]) * (k / 512.0f);
             if (sb_ik(g, p, q)) {
-                fprintf(stderr, "armctl: cycle point (%.2f, %.2f, %.2f) mm is out of reach "
-                        "or outside a joint limit. Check lengths, heights and limits.\n", p[0], p[1], p[2]);
+                fprintf(stderr, "armctl: the cycle path passes x %.0f, y %.0f, z %.0f mm. The arm cannot reach it "
+                        "or a joint would pass its limit. Check POINTS, PICK, CARRY, SB_LINKS and SB_LIMITS in arm.conf.\n", p[0], p[1], p[2]);
                 return -1;
             }
         }
@@ -252,7 +252,7 @@ int main(int argc, char **argv)
     if (cycle_on) {
         if (!have_nogo) nogo_r = 0;
         if (have_v && vmax > CYC_SPEED) {
-            fprintf(stderr, "armctl: the cycle speed (-V) is at most %.0f mm/s\n", CYC_SPEED);
+            fprintf(stderr, "armctl: the cycle speed (-V, SPEED in arm.conf) is at most %.0f mm/s\n", CYC_SPEED);
             return 1;
         }
         if (cycle_check(&cyc, &geom)) return 1;

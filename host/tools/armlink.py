@@ -174,6 +174,8 @@ def cmd_monitor(a):
 def cmd_jog(a):
     b = Board(a.port)
     st = b.wait_status()
+    if st["flags"] & 0x80:
+        sys.exit("No saved pose: run park first (docs/first-run.md)")
     if st["flags"] & 0x02:
         sys.exit("E-stop is latched: close the switch, run 'resume', then jog")
     b.send("L")
@@ -196,6 +198,8 @@ def cmd_wave(a):
     i = a.servo - 1
     b = Board(a.port)
     st = b.wait_status()
+    if st["flags"] & 0x80:
+        sys.exit("No saved pose: run park first (docs/first-run.md)")
     if st["flags"] & 0x02:
         sys.exit("E-stop is latched: close the switch, run 'resume', then wave")
     start = list(st["servo"])

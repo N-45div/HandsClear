@@ -116,11 +116,13 @@ python3 host/tools/armlink.py monitor /dev/pts/6
    Otherwise the board stays latched, which is the safe default.
 3. `python host/tools/armlink.py monitor COM5` shows the joystick values;
    check each stick's direction.
-4. Find the real joint limits with `python host/tools/armlink.py jog COM5`.
+4. After a power loss the board keeps every servo off until `python host/tools/armlink.py park COM5`
+   confirms the empty arm at rest. The whole first run is in [first-run.md](first-run.md).
+5. Find the real joint limits with `python host/tools/armlink.py jog COM5`.
    Move each joint slowly until it is about to touch something and note the
-   angle. Put the results in `LIM_LO` / `LIM_HI` in the firmware and in
-   `sb_geom_default()` in [qnx/common/kin.c](../qnx/common/kin.c).
-5. `python host/tools/armlink.py wave COM5 --servo 2` tests follow mode:
+   angle. Put the results in `SB_LIMITS` of `qnx/scripts/arm.conf`; the board's own
+   travel is `LIM_LO` / `LIM_HI` in `firmware/surgbot_arm/sbproto.h`.
+6. `python host/tools/armlink.py wave COM5 --servo 2` tests follow mode:
    one servo sways ±10° around 90°.
 
 ## The QNX side: devarm's serial backend
@@ -141,7 +143,7 @@ Options for the real arm, once its directions are checked:
 | Option | Meaning |
 |---|---|
 | `-i mask` | reverse a joint (1 base, 2 shoulder, 4 elbow) |
-| `-o b,s,e` | joint angle in degrees when that servo is at 90 (default `0,90,-90`) |
+| `-o b,s,e` | joint angle in degrees when that servo is at 90 (default `0,90,-90`; `arm.conf` sets it) |
 | `-g open,closed` | gripper servo angles |
 | `-J mask` | reverse a joystick axis |
 | `-T mm` | add a 9 Hz synthetic tremor, to show the filter working |
@@ -158,9 +160,11 @@ ssh root@172.31.1.246 'DEVARM_ARGS="-s /dev/ser2" /data/surgbot/surgbot-start.sh
 
 With no hardware, use the simulated board instead. `fw_sim --pty` prints a
 `/dev/pts/N` path; pass that as `ARM_SERIAL`, then run
-`python3 host/tests/serial_e2e.py`. It checks the whole chain:
+`python3 host/tests/serial_e2e.py` (see its header). It checks the whole chain:
 
-- the sticks move the arm through QNX
-- the clutch works
-- the E-stop latches and resume needs the surgeon
-- a silent board triggers the link hold
+- the board's B button starts the work cycle, and nothing else does
+- a person signing in, the stop switch, a cut link, a rebooting board, a killed
+  controller and a killed cell keeper each hold the arm and the gripper exactly
+- B is refused while a cause remains, and is counted as refused
+- after the cause is gone it takes a fresh B, and the cycle goes on from the same place
+- the gripper opens only low over the table, at a placement
