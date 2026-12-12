@@ -1,0 +1,85 @@
+# surgbot.policy - what each SurgBot program may do. Written by hand.
+#
+# It is compiled after platform.policy (the base system), which declares the
+# system types and abilities named here (slogger2_t, io_sock_t, slm_t,
+# user_root_t, network/jailroot, iofunc/chown). A type starts with nothing:
+# what is not written below is refused, for root too.
+#
+# How to read a rule:  allow TYPE self:ability { nonroot ... };
+#   "nonroot" means the abilities hold whatever the user id (without it they
+#   would hold for root only). "channel_connect:T" is the right to connect to
+#   a channel created by a process of type T: opening /dev/surgarm is a
+#   connection to the driver's channel, so this is the rule that decides who
+#   reaches the arm.
+
+attribute surgbot;
+type devarm_t, surgbot;         # the arm driver, owns /dev/surgarm
+type safetymon_t, surgbot;      # safety monitor, starts the controller
+type armctl_t, surgbot;         # the 1 kHz controller
+type telemetry_t, surgbot;      # state to the dashboard, demo commands back
+type aiload_t, surgbot;         # the AI load
+type copilot_t, surgbot;        # a future AI assistant: same rights as aiload
+type vcpu_spin_t, surgbot;      # keeps virtual CPUs awake (VM targets only)
+
+# Every program: map its own code and libraries, write to the system log.
+allow surgbot self:ability { nonroot prot_exec map_fixed channel_connect:slogger2_t };
+
+# --- the arm driver -------------------------------------------------------
+# Only this type may put a channel on /dev/surgarm. devarm attaches it with
+# secpol_resmgr_attach(), so owner and mode come from here: user 200 (devarm)
+# and group 201 (control) read and write, nobody else. It serves each client
+# at the client's priority, up to the safety monitor's.
+allow_attach devarm_t /dev/surgarm;
+mount_point 200:201 rw-rw---- /dev/surgarm;
+allow devarm_t self:ability { nonroot pathspace public_channel priority:0-70 };
+
+# --- who may talk to the arm driver --------------------------------------
+# These three and nobody else. No AI type is in this list.
+allow { safetymon_t armctl_t telemetry_t } self:ability { nonroot channel_connect:devarm_t };
+
+# --- safety monitor -------------------------------------------------------
+# Its name (name_attach) is where the controller sends its heartbeat. The
+# program it starts with posix_spawn() becomes armctl_t, not a copy of itself
+# (settypeid), and may have a right the monitor has not: to connect to the
+# monitor (gain_priv).
+allow_attach safetymon_t /dev/name/local/surgbot_safety;
+default_spawn_type safetymon_t armctl_t;
+allow safetymon_t self:ability {
+    nonroot public_channel priority:0-70 mem_lock spawn
+    settypeid:armctl_t gain_priv:channel_connect
+};
+
+# --- controller -----------------------------------------------------------
+allow armctl_t self:ability { nonroot priority:0-70 mem_lock channel_connect:safetymon_t };
+
+# --- telemetry ------------------------------------------------------------
+# UDP sockets. It runs as the control user (201), like the controller: that,
+# not a rule here, is what lets it signal the controller in the demos.
+allow telemetry_t self:ability { nonroot channel_connect:io_sock_t network/jailroot };
+
+# --- AI -------------------------------------------------------------------
+# Nothing but the common rules and locking its memory: no arm driver, no
+# safety monitor, no network, no spawn. The shared memory /surgbot is a POSIX
+# object: access to it is by user and group (owner 201, group 203), not by type.
+allow { aiload_t copilot_t } self:ability { nonroot mem_lock };
+
+# --- SLM starts, watches and stops the stack ------------------------------
+# It gives each program its type and user (200-203), waits for /dev/surgarm
+# to appear, signals a program to stop it, and gives the shared memory its
+# owner (surgbot-shm.sh).
+allow slm_t self:ability {
+    settypeid:devarm_t,safetymon_t,telemetry_t,aiload_t,vcpu_spin_t
+    spawn_setuid:200-203 spawn_setgid:200-203 xprocess_query:200-203
+    channel_connect:devarm_t signal:9,15 iofunc/chown
+};
+
+# --- the operator (root over SSH) ----------------------------------------
+# May see the SurgBot processes, stop and start them through SLM, kill one
+# (to show that it is restarted), and start a program under a SurgBot type:
+# check.sh needs that to show what each type is granted and refused. The
+# root shell itself may not connect to the arm driver.
+allow user_root_t self:ability {
+    settypeid:devarm_t,safetymon_t,armctl_t,telemetry_t,aiload_t,copilot_t,vcpu_spin_t
+    xprocess_query:200-203 signal:9,15
+};
+allow user_root_t slm_t:slm { query control };

@@ -1,0 +1,76 @@
+<!-- SurgBot stack (qnx/image/snippets/slm.surgbot).
+     SLM starts these after the base system, in dependency order, each with
+     its own security type and user, and restarts one that dies.
+       slmctl "stop surgbot"     stop the whole stack
+       slmctl "start surgbot"    start it again
+     Users: 200 devarm, 201 control (safetymon, armctl, telemetry),
+            202 vcpu_spin, 203 AI.  -->
+
+  <!-- Run once: owner and mode of the shared memory (not in the module
+       below: there is nothing to stop). -->
+  <SLM:component name="surgbot-shm">
+    <SLM:depend state="stateless">root-fs</SLM:depend>
+    <SLM:command>surgbot-shm.sh</SLM:command>
+    <SLM:waitfor wait="exits">0</SLM:waitfor>
+    <SLM:type>slm_t</SLM:type>
+  </SLM:component>
+
+  <!-- The arm driver. Simulated arm: no serial port. -->
+  <SLM:component name="surgbot-devarm">
+    <SLM:depend state="stateless">slog2</SLM:depend>
+    <SLM:command>/proc/boot/devarm</SLM:command>
+    <SLM:waitfor wait="pathname">/dev/surgarm</SLM:waitfor>
+    <SLM:type>devarm_t</SLM:type><SLM:user>200:200</SLM:user>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+
+  <!-- The safety monitor starts the controller (armctl) itself and restarts
+       it. A session dependency on the driver: when devarm is restarted, SLM
+       stops the monitor first and starts it again afterwards, so it never
+       keeps a connection to a driver that is gone. child=true: stopping the
+       monitor also stops the controller it started. -->
+  <SLM:component name="surgbot-safetymon">
+    <SLM:depend>surgbot-devarm</SLM:depend>
+    <SLM:depend>surgbot-shm</SLM:depend>
+    <SLM:command>/proc/boot/safetymon</SLM:command>
+    <SLM:args>-w 10000 -m 12 -- /proc/boot/armctl</SLM:args>
+    <SLM:waitfor wait="pathname">/dev/name/local/surgbot_safety</SLM:waitfor>
+    <SLM:type>safetymon_t</SLM:type><SLM:user>201:201</SLM:user>
+    <SLM:stop stop="signal" child="true">SIGTERM</SLM:stop>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+
+  <SLM:component name="surgbot-telemetry">
+    <SLM:depend>surgbot-devarm</SLM:depend>
+    <SLM:depend>surgbot-shm</SLM:depend>
+    <SLM:depend state="stateless">network-init</SLM:depend>
+    <SLM:command>/proc/boot/telemetry</SLM:command>
+    <SLM:args>-H 172.31.1.1</SLM:args>
+    <SLM:type>telemetry_t</SLM:type><SLM:user>201:201</SLM:user>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+
+  <!-- The AI load: shared memory only. -->
+  <SLM:component name="surgbot-aiload">
+    <SLM:depend state="stateless">slog2</SLM:depend>
+    <SLM:depend>surgbot-shm</SLM:depend>
+    <SLM:command>/proc/boot/aiload</SLM:command>
+    <SLM:type>aiload_t</SLM:type><SLM:user>203:203</SLM:user>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+
+  <!-- Virtual machines only: keeps the virtual CPUs awake. -->
+  <SLM:component name="surgbot-vcpu-spin">
+    <SLM:depend state="stateless">slog2</SLM:depend>
+    <SLM:command>/proc/boot/vcpu_spin</SLM:command>
+    <SLM:type>vcpu_spin_t</SLM:type><SLM:user>202:202</SLM:user>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+
+  <SLM:module name="surgbot">
+    <SLM:member>surgbot-devarm</SLM:member>
+    <SLM:member>surgbot-safetymon</SLM:member>
+    <SLM:member>surgbot-telemetry</SLM:member>
+    <SLM:member>surgbot-aiload</SLM:member>
+    <SLM:member>surgbot-vcpu-spin</SLM:member>
+  </SLM:module>

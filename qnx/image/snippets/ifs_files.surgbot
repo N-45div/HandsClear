@@ -1,0 +1,25 @@
+#############################################
+### SurgBot (qnx/image/snippets/ifs_files.surgbot)
+#############################################
+# The programs live in the boot image, next to the kernel: read-only, and
+# present before any disk is mounted. /data is mounted noexec on this image.
+# vm-create.sh (SECURE=1) copies the build output to local/surgbot first.
+[perms=555] devarm=local/surgbot/devarm
+[perms=555] safetymon=local/surgbot/safetymon
+[perms=555] armctl=local/surgbot/armctl
+[perms=555] telemetry=local/surgbot/telemetry
+[perms=555] aiload=local/surgbot/aiload
+[perms=555] vcpu_spin=local/surgbot/vcpu_spin
+# The access check and its probe (qnx/image/check.sh, sbprobe.c).
+[perms=555] sbprobe=local/surgbot/sbprobe
+[perms=555] surgbot-check.sh=local/surgbot/check.sh
+
+# Run once by SLM before the stack: create the shared memory object with a
+# fixed owner and mode, so that it does not depend on which process is first.
+# Owner 201 is the control user, group 203 the AI group; nobody else gets in.
+[perms=555] surgbot-shm.sh = {
+#!/bin/sh
+[ -e /dev/shmem/surgbot ] || : > /dev/shmem/surgbot
+/system/bin/chown 201:203 /dev/shmem/surgbot
+chmod 660 /dev/shmem/surgbot
+}
