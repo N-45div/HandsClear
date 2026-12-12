@@ -553,14 +553,28 @@ def calibrate(a, b):
 
     # 5. gripper
     i = slot["gripper"]
-    m = d.jog(i, {"o": "open (wide, not straining)", "c": "closed (jaws just touch)"},
-              "\nGRIPPER: set it open, press o; then closed so the jaws just touch "
-              "without squeezing, press c.")
+    m = d.jog(i, {"o": "open (wide, not straining)",
+                  "c": "closed: the gap a little narrower than your block"},
+              "\nGRIPPER: no block in the jaws, ever, during this. Lay the block on the table\n"
+              "beside the arm, out of its reach. Set the jaws open, press o. Then close them until\n"
+              "the gap looks a little narrower than the block, judged by eye, press c.")
     d.goto(i, (m["o"] + m["c"]) // 2)
     cal["gripper"] = {"open": m["o"], "closed": m["c"]}
 
+    # Everything marked so far is saved now, before anybody reaches in to measure.
     b.send("H")
-    print("\nheld. Now measure with a ruler (mm, centre of each servo shaft):")
+    out = a.out
+    with open(out, "w") as f:
+        json.dump(cal, f, indent=2)
+    print("\nheld. The marked angles are saved in %s." % out)
+    print("The three lengths need a ruler, so the arm must not be powered. Do this in order:")
+    print("  1. Put a support under the arm, for example a box under the forearm.")
+    print("     It will fall onto it when the power goes. Do not catch it.")
+    print("  2. Open the stop switch.")
+    print("  3. Pull the plug of the 5 V servo adapter.")
+    while input("Type MEASURE when all three are done: ").strip() != "MEASURE":
+        pass
+    print("Now measure with a ruler (mm, centre of each servo shaft):")
     for key, what in (("base_h", "table to shoulder shaft"),
                       ("l1", "shoulder shaft to elbow shaft"),
                       ("l2", "elbow shaft to the point between the gripper jaws")):
@@ -570,7 +584,6 @@ def calibrate(a, b):
                 break
             except ValueError:
                 pass
-    out = a.out
     with open(out, "w") as f:
         json.dump(cal, f, indent=2)
     print("\nsaved %s:\n%s" % (out, json.dumps(cal, indent=2)))
