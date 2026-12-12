@@ -145,6 +145,13 @@ with sync_playwright() as p:
     pg.keyboard.up(" ")
     pg.wait_for_timeout(200)
     check("holding the key does not renew the number", sent() == ["/cmd rearm 12345678"])
+    next_number("")                      # held for people: the arm shows no number
+    pg.mouse.click(x, y)
+    pg.wait_for_timeout(200)
+    check("no number shown: the press goes without one (the driver refuses it)", sent() == ["/cmd rearm"])
+    pg.evaluate("document.getElementById('start').click()")
+    pg.wait_for_timeout(200)
+    check("  and a click with no press still sends nothing", sent() == [])
     pg.close()
 
     # ---- sign-out ----
