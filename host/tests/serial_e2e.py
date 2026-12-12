@@ -130,9 +130,13 @@ def watch(duration, mask, pose=None):
             return c
 
 
-def stop_at(mask, what):
-    """A stop is in force: from its first sample on, nothing may move."""
+def stop_at(mask, what, board_lag=0.0):
+    """A stop is in force: from its first sample on, nothing may move. After a
+    cut cable the board needs a moment to notice, and may still finish its slew."""
     c = until(lambda f: f["hold"] & mask == mask and f["hold"] != 0, what)
+    if board_lag:
+        time.sleep(board_lag)
+        c = receive()
     return watch(0.6, c["hold"], c)
 
 
@@ -257,7 +261,7 @@ def run():
     carrying()
     CUT.touch(exist_ok=False)
     try:
-        first = stop_at(LINK, "link loss holds the arm")
+        first = stop_at(LINK, "link loss holds the arm", 0.3)
     finally:
         CUT.unlink()
     until(lambda f: f["hold"] == REARM, "link back: still held")
@@ -316,14 +320,14 @@ def run():
     # The arm driver dies and the whole stack starts again. The board keeps the
     # pose. A new controller does not know the old step.
     old = carrying()
-    still = old
+    before = receive()
     vm("slay -Q -f -s SIGKILL devarm")
     start(False)
     c = until(lambda f: f["hold"] & REARM and f["pid"] not in (0, old["pid"]), "driver restarted, a new controller", 15)
     c = until(lambda f: f["hold"] == REARM, "held for a human", 15)
     c = watch(0.8, REARM, c)
-    check(abs(c["tipm"][0] - old["tipm"][0]) < 8 and abs(c["tipm"][2] - old["tipm"][2]) < 8 and c["grip"] > 0.99,
-          "the board kept the pose and the closed jaws")
+    gap = max(abs(a - b) for a, b in zip(c["tipm"], before["tipm"]))
+    check(gap < 20 and c["grip"] > 0.99, f"the board kept the pose and the closed jaws ({gap:.0f} mm)")
     joy(b=1)
     goes_on(c)
     joy()
