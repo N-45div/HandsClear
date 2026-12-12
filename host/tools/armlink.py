@@ -181,6 +181,7 @@ def cmd_wave(a):
     if st["flags"] & 0x02:
         sys.exit("E-stop is latched: close the switch, run 'resume', then wave")
     start = list(st["servo"])
+    b.send("H")          # the board ignores J until it has seen an H
     print("following: %s sways +-%d deg around 90. Ctrl+C to stop." % (NAMES[i], a.amp))
     seq, t0, last = 1, time.time(), 0
     try:
@@ -254,6 +255,7 @@ class Driver:
         self.b = board
         self.seq = 1
         self.t = list(board.status["servo"])
+        board.send("H")      # the board ignores J until it has seen an H
 
     def tick(self):
         self.b.ser.write(make_j(self.seq, self.t).encode("ascii"))

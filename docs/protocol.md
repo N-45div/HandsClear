@@ -30,7 +30,7 @@ counted; it never moves a servo.
 | Line | Meaning |
 |---|---|
 | `J,<seq>,<s1>,<s2>,<s3>,<s4>*HH` | servo targets in tenths of a degree (900 = 90°); servos are base, shoulder, elbow, gripper |
-| `H` | hold: freeze the servos where they are |
+| `H` | hold: freeze the servos where they are. Also the host's acknowledgement after a stop, see below |
 | `R` | resume after an E-stop; only accepted once the switch is closed |
 | `L` | local jog mode: the joysticks drive the servos directly (bring-up only) |
 | `?` | print the I line |
@@ -54,11 +54,11 @@ hand without one.
 |---|---|---|
 | 0x01 | ESTOP | E-stop switch is open right now |
 | 0x02 | LATCHED | E-stop latched, waiting for `R` |
-| 0x04 | LINK | no valid J/H line for 100 ms |
+| 0x04 | LINK | J and H lines stopped for 100 ms; stays set until `H` |
 | 0x08 | LOCAL | local jog mode |
 | 0x10 | CLAMPED | the last target hit a servo limit |
 | 0x20 | HOLD | the host sent `H` |
-| 0x40 | WAITING | no J line since boot |
+| 0x40 | WAITING | no `H` since boot |
 
 `I,surgbot_arm,<proto>,<lo1>,<hi1>,...,<lo4>,<hi4>*HH` is sent at boot and
 on `?`. It reports the protocol version and each servo's limits.
@@ -68,13 +68,20 @@ on `?`. It reports the protocol version and each servo's limits.
 1. **E-stop.** A normally-closed switch from GPIO40 to GND. If the switch is
    pressed or a wire is cut, the pin reads HIGH and the servos freeze at once.
    This latches. The arm only moves again after the switch has been closed for
-   50 ms and the host sends `R`.
+   50 ms, the host sends `R`, and then `H` before its next `J`.
 2. **Link watchdog.** If no valid J or H line arrives for 100 ms, the servos
-   freeze. They move again when J lines return, still under the slew limit.
-3. **Hard limits.** Every target is clamped to each servo's limits, which
+   freeze, and stay frozen when J lines return.
+3. **No restart by itself.** After a boot, a lost link, an E-stop or local
+   jog, J lines are ignored until the host has sent `H`. QNX sends `H` only
+   while it is holding the arm, so it has noticed the stop and asks the
+   surgeon to re-arm before it sends the next J.
+4. **Hard limits.** Every target is clamped to each servo's limits, which
    are reported in the I line.
-4. **Slew limit.** A servo moves at most 2.5° per 10 ms (250°/s), so no
+5. **Slew limit.** A servo moves at most 2.5° per 10 ms (250°/s), so no
    target can make the arm jump.
+6. **Resets.** A reset without power loss keeps the servos where they were.
+   After a power-on the position is unknown (these servos do not report it),
+   so switching the power on drives the arm to its rest pose: keep clear.
 
 "Freeze" keeps the PWM on at the current angle, so the servos hold the arm
 up instead of letting it drop. The RGB LED shows the state:
@@ -91,7 +98,7 @@ up instead of letting it drop. The RGB LED shows the state:
 # protocol, on the QNX target or with any gcc
 make -C qnx && ./qnx/build/x86_64/proto_test
 
-# the real firmware against a fake board: 22 safety checks
+# the real firmware against a fake board: 32 safety checks
 g++ -std=gnu++17 -o fw_sim firmware/test/fw_sim.cpp && ./fw_sim
 
 # laptop tool against the fake board on a pseudo-terminal (Linux/WSL)
@@ -102,7 +109,8 @@ python3 host/tools/armlink.py monitor /dev/pts/6
 ## Bring-up with the board
 
 1. Flash the firmware:
-   `arduino-cli compile --fqbn esp32:esp32:esp32s3 -u -p COM5 firmware/surgbot_arm`.
+   `arduino-cli compile --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M -u -p COM5 firmware/surgbot_arm`
+   (board connected through its native USB port).
    To find the port, run `python host/tools/armlink.py ports`.
 2. If the E-stop is not wired yet, connect GPIO40 to GND with a jumper.
    Otherwise the board stays latched, which is the safe default.

@@ -11,34 +11,43 @@
  *     wire freezes the servos at once and latches until the switch is
  *     closed again AND the host sends R.
  *   - Link watchdog: no valid J or H line for 100 ms freezes the servos.
+ *   - After a boot, a lost link, an E-stop or local jog, J lines are ignored
+ *     until the host has sent H. H shows that the host knows the arm is held,
+ *     so a link that comes back never restarts a movement by itself.
+ *   - A reset that did not cut the power (crash, brown-out, upload) keeps the
+ *     servos where they were instead of driving them to the rest pose.
  *   - Hard limits per servo, so a bad target can never drive into the frame.
  *   - Slew limit: a servo moves at most 250 deg/s, so no target makes it jump.
  * "Freeze" keeps the PWM on at the current angle: the servos hold the arm
  * instead of letting it drop.
  *
- * Board: ESP32-S3 N16R8 camera board.   arduino-cli fqbn esp32:esp32:esp32s3
- * Plug USB into the port marked COM (USB-serial chip). For the native USB
- * port compile with --board-options CDCOnBoot=cdc instead.
+ * Board: ESP32-S3 N16R8 camera board, connected through its native USB port:
+ *   arduino-cli compile --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M
+ * (without CDCOnBoot=cdc, Serial goes to the other port, marked COM).
  */
 #include "sbproto.h"
 
 /* ---- pins (docs/wiring.svg) ---- */
-static const int SERVO_PIN[SBP_NSERVO] = { 21, 47, 41, 42 };
+/* base, shoulder, elbow, gripper: as wired on the real arm (2026-12-10). */
+static const int SERVO_PIN[SBP_NSERVO] = { 42, 41, 47, 21 };
 static const int JOY_PIN[4] = { 1, 2, 14, 3 };   /* A x, A y, B x, B y */
 static const int BTN_PIN[2] = { 38, 39 };        /* A SW (clutch), B SW */
 static const int ESTOP_PIN = 40;
 static const int LED_PIN = 48;
 
 /* ---- servo limits, tenths of a degree ----
- * Provisional: +-60 deg around the build pose (90) for the arm joints, a bit
- * more for the base. Narrow them after the jog test (docs/protocol.md). */
-static const int16_t LIM_LO[SBP_NSERVO] = { 200, 300, 300, 300 };
-static const int16_t LIM_HI[SBP_NSERVO] = { 1600, 1500, 1500, 1500 };
-static const int16_t HOME[SBP_NSERVO]   = { 900, 900, 900, 900 };   /* build pose */
+ * Provisional, wide enough to calibrate. On this arm the shoulder stands
+ * vertical near 45 deg and the forearm is level near 142 deg. Narrow them to
+ * the measured safe range after calibration. */
+static const int16_t LIM_LO[SBP_NSERVO] = { 200, 100, 600, 300 };
+static const int16_t LIM_HI[SBP_NSERVO] = { 1600, 1300, 1780, 1500 };
+/* Rest pose: upper arm vertical, forearm level (measured 2026-12-10). */
+static const int16_t HOME[SBP_NSERVO]   = { 900, 450, 1420, 900 };
 
 static const int SLEW_STEP = 25;     /* tenths per 10 ms tick = 250 deg/s */
 static const int JOG_STEP = 10;      /* local jog at full stick = 100 deg/s */
 static const int JOY_DEAD = 80;      /* of 1000 */
+static const int JOY_CENTER_TOL = 500;    /* ADC counts around mid-scale */
 static const int ESTOP_CLEAR_TICKS = 5;   /* switch must be closed 50 ms */
 
 /* ---- state ---- */
@@ -48,7 +57,9 @@ static int joy_center[4];
 static int16_t joy[4];
 static uint32_t btn, btn_prev_raw;
 
-static bool got_j;                   /* any J since boot */
+static bool need_h = true;           /* J lines are ignored until an H */
+static bool waiting = true;          /* no H or J accepted since boot */
+static bool link_lost;               /* watchdog expired; cleared by H */
 static bool hold;                    /* host sent H */
 static bool latched;                 /* E-stop latched */
 static bool estop_open;              /* switch open right now (debounced release) */
@@ -62,9 +73,30 @@ static char rx[SBP_LINE_MAX];
 static size_t rx_len;
 static bool rx_overflow;
 
+/* Servo angles that survive a reset without power loss. The servos report no
+ * position, so after a reset this is the only record of where the arm is. */
+RTC_NOINIT_ATTR static struct {
+    uint32_t magic;
+    int16_t  out[SBP_NSERVO];
+    uint32_t check;
+} kept;
+static const uint32_t KEPT_MAGIC = 0x53424f54u;
+
+static uint32_t kept_check(void)
+{
+    uint32_t c = kept.magic;
+    for (int i = 0; i < SBP_NSERVO; i++) {
+        c = c * 31u + (uint16_t)kept.out[i];
+    }
+    return c;
+}
+
 /* ---- servos ---- */
 static void servo_write(int i, int16_t deg10)
 {
+    kept.magic = KEPT_MAGIC;
+    kept.out[i] = deg10;
+    kept.check = kept_check();
     uint32_t us = 500 + (uint32_t)deg10 * 2000 / 1800;   /* 0..180 deg -> 500..2500 us */
     uint32_t duty = us * ((1u << 14) - 1) / 20000;          /* 14-bit at 50 Hz */
     ledcWrite(SERVO_PIN[i], duty);
@@ -96,16 +128,16 @@ static void send_info(void)
     send_line(b, (size_t)n);
 }
 
-static uint32_t flags_now(uint32_t now)
+static uint32_t flags_now(void)
 {
     uint32_t f = 0;
     if (estop_open) f |= SBP_F_ESTOP;
     if (latched) f |= SBP_F_LATCHED;
-    if (got_j && !local_mode && now - last_rx_ms > SBP_LINK_MS) f |= SBP_F_LINK;
+    if (link_lost && !local_mode) f |= SBP_F_LINK;
     if (local_mode) f |= SBP_F_LOCAL;
     if (clamped) f |= SBP_F_CLAMPED;
     if (hold) f |= SBP_F_HOLD;
-    if (!got_j) f |= SBP_F_WAITING;
+    if (waiting) f |= SBP_F_WAITING;
     return f;
 }
 
@@ -154,20 +186,23 @@ static void handle_line(const char *line, size_t len)
             bad_lines++;
             return;
         }
+        if (need_h || latched) {
+            return;            /* the host has not acknowledged the stop yet */
+        }
         bool hit = false;
         for (int i = 0; i < SBP_NSERVO; i++) {
             jtarget[i] = clamp_servo(i, v[1 + i], &hit);
         }
         clamped = hit;
         jseq = (uint16_t)v[0];
-        got_j = true;
         hold = false;
-        local_mode = false;
         last_rx_ms = now;
         break;
     }
     case 'H':
         hold = true;
+        local_mode = false;
+        need_h = waiting = link_lost = false;
         freeze();
         last_rx_ms = now;
         break;
@@ -176,11 +211,12 @@ static void handle_line(const char *line, size_t len)
             latched = false;
             freeze();
         }
-        send_status(now, flags_now(now));
+        send_status(now, flags_now());
         break;
     case 'L':
         if (!latched) {
             local_mode = true;
+            need_h = true;
             hold = false;
             freeze();
         }
@@ -223,6 +259,7 @@ static void read_inputs(void)
     if (digitalRead(ESTOP_PIN) == HIGH) {
         estop_open = true;
         latched = true;
+        need_h = true;
         estop_closed_ticks = 0;
     } else if (estop_open && ++estop_closed_ticks >= ESTOP_CLEAR_TICKS) {
         estop_open = false;
@@ -249,7 +286,7 @@ static void read_inputs(void)
 
 static void move_servos(uint32_t flags)
 {
-    if (latched || ((flags & (SBP_F_LINK | SBP_F_WAITING | SBP_F_HOLD)) && !local_mode)) {
+    if (latched || ((need_h || (flags & SBP_F_HOLD)) && !local_mode)) {
         freeze();
     } else if (local_mode) {
         /* Jog: A x -> base, A y -> shoulder, B y -> elbow, B x -> gripper. */
@@ -310,13 +347,24 @@ void setup()
             sum += analogRead(JOY_PIN[i]);
         }
         joy_center[i] = (int)(sum / 64);
+        /* Far off the middle: the stick was being pushed, or is not wired.
+         * Do not learn that as the centre; it then reads as deflected, and
+         * a deflected stick cannot re-arm the arm. */
+        if (joy_center[i] < 2048 - JOY_CENTER_TOL || joy_center[i] > 2048 + JOY_CENTER_TOL) {
+            joy_center[i] = 2048;
+        }
     }
 
-    /* Servos start in the build pose: the arm was assembled with every
-     * servo at 90 deg, so this is the one pose we know is safe. */
+    /* After a power-on the arm's position is unknown and it goes to the rest
+     * pose. After any other reset it stays where it was. */
+    bool keep = esp_reset_reason() != ESP_RST_POWERON && kept.magic == KEPT_MAGIC &&
+                kept.check == kept_check();
+    for (int i = 0; i < SBP_NSERVO; i++) {
+        bool hit = false;
+        out[i] = jtarget[i] = keep ? clamp_servo(i, kept.out[i], &hit) : HOME[i];
+    }
     for (int i = 0; i < SBP_NSERVO; i++) {
         ledcAttach(SERVO_PIN[i], 50, 14);
-        out[i] = jtarget[i] = HOME[i];
         servo_write(i, out[i]);
     }
 
@@ -338,9 +386,12 @@ void loop()
     }
 
     read_inputs();
-    uint32_t flags = flags_now(now);
+    if (!need_h && !local_mode && now - last_rx_ms > SBP_LINK_MS) {
+        link_lost = need_h = true;
+    }
+    uint32_t flags = flags_now();
     move_servos(flags);
-    flags = flags_now(now);
+    flags = flags_now();
     show_led(now, flags);
     send_status(now, flags);
 }

@@ -32,6 +32,10 @@
 #define LOW 0
 #define INPUT_PULLUP 2
 #define ADC_11db 3
+#define RTC_NOINIT_ATTR
+enum { ESP_RST_POWERON = 1, ESP_RST_SW = 3 };
+static int fake_reset = ESP_RST_POWERON;
+static int esp_reset_reason() { return fake_reset; }
 
 static uint32_t fake_ms;
 static int fake_pin[64];            /* digital level per pin */
@@ -198,9 +202,18 @@ int main(int argc, char **argv)
     check(Serial.out.rfind("I,surgbot_arm,1,200,1600,", 0) == 0, "boot: I line with limits");
     run(50);
     sbp_status_t st = last_status();
-    check(st.servo[0] == 900 && st.servo[3] == 900, "boot: servos in build pose (90 deg)");
+    check(st.servo[0] == HOME[0] && st.servo[1] == HOME[1] && st.servo[2] == HOME[2] &&
+          st.servo[3] == HOME[3], "boot: servos in the rest pose");
     check(st.flags == SBP_F_WAITING && fake_led == 0x000020, "boot: waiting for host, LED blue");
     check(st.joy[0] == 0 && st.joy[3] == 0, "boot: joystick centres calibrated to 0");
+
+    /* nothing moves before the host has said H */
+    follow(100, seq, 1000, 900, 900, 900);
+    st = last_status();
+    check(st.servo[0] == 900 && (st.flags & SBP_F_WAITING), "boot: J ignored until the host sends H");
+    send("H\n");
+    run(10);
+    check(last_status().flags == SBP_F_HOLD, "boot: H accepted, held");
 
     /* follow, with slew limit */
     send_j(seq++, 1000, 900, 900, 900);
@@ -216,8 +229,8 @@ int main(int argc, char **argv)
     /* hard limits */
     follow(600, seq, 1800, 0, 900, 900);
     st = last_status();
-    check(st.servo[0] == 1600 && st.servo[1] == 300 && (st.flags & SBP_F_CLAMPED),
-          "limits: 180/0 deg clamped to 160/30, CLAMPED flag");
+    check(st.servo[0] == LIM_HI[0] && st.servo[1] == LIM_LO[1] && (st.flags & SBP_F_CLAMPED),
+          "limits: 180/0 deg clamped to the servo limits, CLAMPED flag");
     follow(600, seq, 900, 900, 900, 900);
 
     /* checksum */
@@ -238,7 +251,13 @@ int main(int argc, char **argv)
           "link: no J for 100 ms -> LINK flag, servos frozen mid-move");
     follow(200, seq, 1500, 900, 900, 900);
     st = last_status();
-    check(!(st.flags & SBP_F_LINK) && st.servo[0] == 1500, "link: recovers when J frames return");
+    check((st.flags & SBP_F_LINK) && st.servo[0] == at, "link: J frames that come back do not move the arm");
+    send("H\n");
+    run(10);
+    check(!(last_status().flags & SBP_F_LINK), "link: H acknowledges the loss");
+    follow(200, seq, 1500, 900, 900, 900);
+    st = last_status();
+    check(st.flags == 0 && st.servo[0] == 1500, "link: the arm follows again after H");
 
     /* E-stop */
     fake_pin[ESTOP_PIN] = HIGH;            /* pressed (or wire cut) */
@@ -259,9 +278,13 @@ int main(int argc, char **argv)
     check((st.flags & SBP_F_LATCHED) && !(st.flags & SBP_F_ESTOP) && st.servo[0] == 1500,
           "estop: still latched after release, arm still frozen");
     send("R\n");
+    follow(100, seq, 600, 900, 900, 900);
+    st = last_status();
+    check(!(st.flags & SBP_F_LATCHED) && st.servo[0] == 1500, "estop: R alone does not restart the arm");
+    send("H\n");
     follow(400, seq, 600, 900, 900, 900);
     st = last_status();
-    check(!(st.flags & SBP_F_LATCHED) && st.servo[0] == 600, "estop: R clears latch, arm follows");
+    check(st.flags == 0 && st.servo[0] == 600, "estop: after R and H the arm follows");
 
     /* hold */
     send("H\n");
@@ -287,8 +310,35 @@ int main(int argc, char **argv)
     run(2000);
     check(last_status().servo[0] == 1600, "local jog: stops at the base limit");
     fake_adc[JOY_PIN[0]] = 2048;
-    follow(50, seq, 1600, 900, 900, 900);
-    check(!(last_status().flags & SBP_F_LOCAL), "J frame ends local mode");
+    follow(50, seq, 900, 900, 900, 900);
+    st = last_status();
+    check((st.flags & SBP_F_LOCAL) && st.servo[0] == 1600, "local jog: J frames are ignored");
+    fake_adc[JOY_PIN[0]] = 0;
+    send("H\n");
+    run(100);
+    st = last_status();
+    check(!(st.flags & SBP_F_LOCAL) && (st.flags & SBP_F_HOLD) && st.servo[0] == 1600,
+          "H ends local jog: a pushed stick no longer moves the arm");
+    fake_adc[JOY_PIN[0]] = 2048;
+
+    /* resets */
+    follow(400, seq, 1200, 900, 900, 900);
+    fake_reset = ESP_RST_SW;
+    setup();
+    check(out[0] == 1200 && jtarget[0] == 1200, "reset without power loss: servos stay where they were");
+    kept.out[0] ^= 1;
+    setup();
+    check(out[0] == HOME[0], "reset with a damaged record: rest pose");
+    follow(50, seq, 1200, 900, 900, 900);
+    fake_reset = ESP_RST_POWERON;
+    setup();
+    check(out[0] == HOME[0] && out[2] == HOME[2], "power-on: rest pose");
+    fake_adc[JOY_PIN[0]] = 4000;
+    setup();
+    run(30);
+    check(last_status().joy[0] > 800, "stick pushed at boot: not learned as the centre");
+    fake_adc[JOY_PIN[0]] = 2048;
+    setup();
 
     /* garbage */
     std::string junk(300, 'x');
