@@ -7,7 +7,7 @@
 #include "relay.h"
 
 static int fails, opens_fail, writes_fail, nsent;
-static char sent[256][64];
+static char sent[512][64];
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
 
 static int t_open(void *c) { (void)c; return opens_fail > 0 ? (opens_fail--, -1) : 3; }
@@ -121,12 +121,19 @@ int main(void)
     opens_fail = 400;
     for (int i = 0; i < 400; i++) { snprintf(l, sizeof l, "hand %d", 1000 + 5 * i); LINE(r, l); }
     LINE(r, "clear 3000");
-    int ok = nsent == (2995 - 1000) / SB_RELAY_STEP_MS + 2 || nsent == SB_RELAY_WAIT + 1;
+    int ok = !strcmp(sent[nsent - 2], "hand 2995") && !strcmp(sent[nsent - 1], "clear 3000");
     for (int i = 1; ok && i < nsent - 1; i++) {
-        ok = atoi(sent[i] + 5) - atoi(sent[i - 1] + 5) >= SB_RELAY_STEP_MS &&
-             atoi(sent[i] + 5) - atoi(sent[i - 1] + 5) <= SB_RELAY_STEP_MS + 5;
+        ok = atoi(sent[i] + 5) - atoi(sent[i - 1] + 5) <= SB_RELAY_STEP_MS;     /* no gap the keeper could see */
     }
     CHECK(ok && 2995 - atoi(sent[0] + 5) >= 800);
+
+    /* A short hand, then a long wait for the keeper: the newest stamp arrives, so it is still fresh. */
+    r = fresh();
+    opens_fail = 2;
+    LINE(r, "hand 1000");
+    LINE(r, "hand 1010");
+    LINE(r, "clear 1810");
+    CHECK(nsent >= 3 && !strcmp(sent[nsent - 2], "hand 1010") && !strcmp(sent[nsent - 1], "clear 1810"));
 
     /* Hand and blind in turn every 5 ms: both kept at their own pace, the first hand still there. */
     r = fresh();

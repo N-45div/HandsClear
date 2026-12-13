@@ -38,14 +38,25 @@ static unsigned long long stamp(const char *line, size_t n)
 
 static void keep(sb_relay_t *r, const char *line, size_t n)
 {
+    /* The two newest waiting ones with the same word. When the newest is less than SB_RELAY_STEP_MS
+     * after the one before it, this one takes its place: the newest stamp is always kept (a late
+     * report must still be fresh), and the ones kept before it stay SB_RELAY_STEP_MS apart. */
+    int found = 0;
+    unsigned newest = 0;
+    unsigned long long t = stamp(line, n);
     for (unsigned i = r->waiting; i-- > 0;) {
         unsigned k = (r->first + i) % SB_RELAY_WAIT;
         if (r->wait[k][0] != line[0]) {
             continue;
         }
-        /* The newest waiting one with the same word: one this soon after it adds nothing the keeper needs. */
-        unsigned long long t = stamp(line, n), last = stamp(r->wait[k], r->wait_n[k]);
-        if (t >= last && t - last < SB_RELAY_STEP_MS) {
+        if (!found++) {
+            newest = k;
+            continue;
+        }
+        unsigned long long before = stamp(r->wait[k], r->wait_n[k]), last = stamp(r->wait[newest], r->wait_n[newest]);
+        if (t >= last && last >= before && t - before < SB_RELAY_STEP_MS) {
+            memcpy(r->wait[newest], line, n);
+            r->wait_n[newest] = n;
             return;
         }
         break;
