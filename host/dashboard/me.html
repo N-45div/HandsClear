@@ -47,7 +47,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid #2f7de1; outline-
 "use strict";
 const $ = id => document.getElementById(id);
 // asked: {verb, name, id, visit, base, until}. visits: the sign-in id of each name in who ("-" if none).
-let at = 0, who = null, visits = [], locked = false, saved = false, acks = [], asked = null, stale = false, lastT = null;
+let at = 0, who = null, visits = [], locked = false, saved = false, acks = [], asked = null, stale = false, lastT = null, older = [], down = null;
 let me = sessionStorage.getItem("me"), visit = sessionStorage.getItem("visit");       // this phone's tag: the name and the id of THIS visit
 if (!visit) me = null;                                                                // a tag from before visits proves nothing
 let verb = me ? "out" : "in";
@@ -64,6 +64,11 @@ const there = (name, id) => who.some((n, i) => n === name && (!id || visits[i] =
 const newest = () => acks.reduce((m, x) => Array.isArray(x) && x[2] > m ? x[2] : m, 0);
 
 $("swap").onclick = () => { say(""); if (me) mine(null); else { verb = verb === "in" ? "out" : "in"; draw(); } };
+// What the list shows at the moment of the press, as the cell screen takes the START number at button-down.
+const grab = () => { const n = me || $("name").value.trim(); down = who ? { visit: me ? visit : visits[who.indexOf(n)] } : null; };
+$("do").addEventListener("pointerdown", grab);
+$("do").addEventListener("pointercancel", () => { down = null; });
+$("f").addEventListener("keydown", e => { if ((e.key === "Enter" || (e.key === " " && e.target === $("do"))) && !e.repeat) grab(); });
 $("f").addEventListener("submit", async e => {
   e.preventDefault();
   const name = me || $("name").value.trim(), code = $("code").value;
@@ -72,8 +77,11 @@ $("f").addEventListener("submit", async e => {
   if (verb === "in" && name === "unknown") return say("Please use another name.", true);
   if (verb === "in" && who.includes(name)) return say(`${cap(name)} is on the list already. Is that you, or the same name twice?`, true);
   if (verb === "out" && !who.includes(name)) return say(`${cap(name)} is not on the list.`, true);
-  // A sign-out always names a visit: this phone's own, else the one the list shows for that name now.
-  const ends = verb === "out" ? me ? visit : visits[who.indexOf(name)] : "";
+  // A sign-out always names a visit: this phone's own, else the one the list showed for that name when the
+  // button (or the key) went DOWN. No press seen, no visit.
+  const pressed = down; down = null;
+  if (verb === "out" && !pressed) return say("Press the button again.", true);
+  const ends = verb === "out" ? me ? visit : pressed.visit : "";
   if (verb === "out" && !/^[0-9a-f]{8}$/.test(ends || "")) return say(`${cap(name)} has no visit mark on the list, so this phone cannot end the visit. Ask the supervisor.`, true);
   let id; try { id = newId(); } catch { return say("This phone cannot make a mark for the request. Stay out.", true); }
   say("Asking the cell…");
@@ -135,8 +143,16 @@ function draw() {
 
 new EventSource("/events").onmessage = m => {
   let d; try { d = JSON.parse(m.data); } catch { return; }
-  // A message that comes late, or twice, must not undo what a newer one said. (A clock that jumps back a long way is a restart.)
-  if (typeof d.t === "number") { if (lastT !== null && d.t <= lastT && lastT - d.t < 60000) return; lastT = d.t; }
+  // A message that comes late, or twice, must not undo what a newer one said. Only five in a row that are all
+  // older than the last one taken, and rise among themselves, are a restart of the machine: then this takes over.
+  if (typeof d.t === "number") {
+    if (lastT !== null && d.t <= lastT) {
+      if (older.length && d.t <= older[older.length - 1]) older = [];
+      older.push(d.t);
+      if (older.length < 5) return;
+    }
+    older = []; lastT = d.t;
+  }
   at = performance.now();
   const c = d.cell;
   if (!c) { who = null; visits = []; locked = saved = false; acks = []; draw(); return; }

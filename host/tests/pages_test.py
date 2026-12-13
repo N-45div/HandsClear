@@ -24,10 +24,11 @@ except ImportError as e:
     sys.exit(0)
 
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "dashboard")
-state = {"start": "a1b2c3d4", "inside": "0", "visits": "", "sent": []}
+state = {"start": "a1b2c3d4", "inside": "0", "visits": "", "sent": [], "dt": 0}
 
 
 def frame(t):
+    t += state["dt"]
     return {"v": 1, "t": t, "hsaved": 1, "pre": None, "history": [],
             "cell": {"inside": state["inside"], "visits": state["visits"], "camera": "none", "driver": "told",
                      "record": "written", "last": "1 ok", "ack": []},
@@ -191,6 +192,46 @@ with sync_playwright() as p:
     out(ph, "ravi")
     got = sent()
     check("own phone: its own visit", len(got) == 1 and got[0].endswith(" cccc3333"), str(got))
+    ph.close()
+
+    # The visit is the one shown when the button goes DOWN, not when it comes up.
+    ph = phone()
+    state["visits"] = "- aaaa1111 bbbb2222"
+    ph.wait_for_timeout(300)
+    ph.click("#swap") if ph.inner_text("#do") != "I'm out" else None
+    ph.fill("#name", "vera")
+    ph.fill("#code", "1234")
+    bx = ph.locator("#do").bounding_box()
+    sent()
+    ph.mouse.move(bx["x"] + 20, bx["y"] + 20)
+    ph.mouse.down()
+    state["visits"] = "- dddd4444 bbbb2222"      # she left and came back while the button was held
+    ph.wait_for_timeout(400)
+    ph.mouse.up()
+    ph.wait_for_timeout(300)
+    got = sent()
+    check("the visit of the button going down", len(got) == 1 and got[0].endswith(" aaaa1111"), str(got))
+    state["visits"] = "- aaaa1111 bbbb2222"
+    ph.wait_for_timeout(300)
+    ph.fill("#name", "vera")
+    ph.fill("#code", "1234")
+    ph.press("#code", "Enter")
+    ph.wait_for_timeout(300)
+    got = sent()
+    check("enter in the code field", len(got) == 1 and got[0].endswith(" aaaa1111"), str(got))
+    ph.close()
+
+    # An older message is dropped, however old; only five in a row that rise are a restart of the machine.
+    state["inside"] = "1 maya"
+    state["visits"] = "aaaa1111"
+    ph = phone()
+    check("the list is shown", "Maya" in ph.inner_text("#now"), ph.inner_text("#now"))
+    state["inside"], state["visits"], state["dt"] = "0", "", -70000
+    ph.wait_for_timeout(250)
+    check("a message 70 s older is not taken at once", "Maya" in ph.inner_text("#now"), ph.inner_text("#now"))
+    ph.wait_for_timeout(1500)
+    check("a run of five that rise is a restart", "Nobody" in ph.inner_text("#now"), ph.inner_text("#now"))
+    state["dt"] = 0
     ph.close()
     check("no page errors", not errs, str(errs))
     b.close()
