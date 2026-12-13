@@ -20,11 +20,12 @@ HDRS   := common/surgbot.h common/kin.h common/lease.h common/diarylib.h
 LEASE  := common/lease.c
 REARM  := common/rearm.c
 ROSTER := common/roster.c
+RELAY  := common/relay.c
 DIARY  := common/diarylib.c
 
 BINS := $(OUT)/devarm $(OUT)/armctl $(OUT)/safetymon $(OUT)/telemetry $(OUT)/aiload \
         $(OUT)/vcpu_spin $(OUT)/kin_test $(OUT)/proto_test $(OUT)/lease_test $(OUT)/rearm_test \
-        $(OUT)/arm_test $(OUT)/cell $(OUT)/vision $(OUT)/roster_test $(OUT)/diary $(OUT)/diary_test $(OUT)/vision_send
+        $(OUT)/arm_test $(OUT)/cell $(OUT)/vision $(OUT)/roster_test $(OUT)/relay_test $(OUT)/diary $(OUT)/diary_test $(OUT)/vision_send
 
 # Serial protocol shared with the ESP32 firmware (header only).
 PROTO  := ../firmware/surgbot_arm/sbproto.h
@@ -67,11 +68,14 @@ $(OUT)/rearm_test: tests/rearm_test.c $(REARM) common/rearm.h common/surgbot.h $
 $(OUT)/cell: cell/cell.c $(COMMON) $(ROSTER) $(DIARY) common/roster.h $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ cell/cell.c $(COMMON) $(ROSTER) $(DIARY) $(LDLIBS) $(COMMON_LIBS) -lsecpol
 
-$(OUT)/vision: vision/vision.c $(COMMON) $(HDRS) | $(OUT)
-	$(QCC) $(CFLAGS) -o $@ vision/vision.c $(COMMON) $(LDLIBS) $(COMMON_LIBS) -lsocket -lsecpol
+$(OUT)/vision: vision/vision.c $(COMMON) $(RELAY) common/relay.h $(HDRS) | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ vision/vision.c $(COMMON) $(RELAY) $(LDLIBS) $(COMMON_LIBS) -lsocket -lsecpol
 
 $(OUT)/vision_send: tests/vision_send.c | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ tests/vision_send.c -lsocket
+
+$(OUT)/relay_test: tests/relay_test.c $(RELAY) common/relay.h | $(OUT)
+	$(QCC) $(CFLAGS) -o $@ tests/relay_test.c $(RELAY)
 
 $(OUT)/diary: diary/diary.c $(COMMON) $(DIARY) $(HDRS) | $(OUT)
 	$(QCC) $(CFLAGS) -o $@ diary/diary.c $(COMMON) $(DIARY) $(LDLIBS) $(COMMON_LIBS) -lsecpol
@@ -99,8 +103,10 @@ check:
 	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/rearm_test tests/rearm_test.c $(REARM)
 	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/roster_test tests/roster_test.c $(ROSTER)
 	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/diary_test tests/diary_test.c $(DIARY)
+	$(HOSTCC) $(HOSTCFLAGS) -o $(HOSTOUT)/relay_test tests/relay_test.c $(RELAY)
 	$(HOSTOUT)/roster_test
 	$(HOSTOUT)/diary_test
+	$(HOSTOUT)/relay_test
 	$(HOSTOUT)/kin_test
 	$(HOSTOUT)/proto_test
 	$(HOSTOUT)/lease_test
