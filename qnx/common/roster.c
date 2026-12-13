@@ -244,7 +244,8 @@ int sb_roster_enter_v(sb_roster_t *r, const char *name, const char *code, const 
     if (find(r, name) >= 0) {
         return SB_R_ALREADY;
     }
-    if (r->n >= SB_ROSTER_MAX) {
+    /* One place stays free for "unknown", which must always fit. */
+    if (r->n >= SB_ROSTER_MAX - (find(r, SB_UNKNOWN) >= 0 ? 0 : 1)) {
         return SB_R_FULL;
     }
     set(&r->who[r->n++], name, code, visit);
@@ -462,9 +463,9 @@ int sb_store_give_up(const sb_disk_t *d, const char *file)
 {
     char tmp[256], two[256];
     copy_names(file, tmp, two, sizeof(tmp));
-    if (d->unlink(d->ctx, two) != 0) {
+    if (d->unlink(d->ctx, file) != 0) {
         return -1;
     }
-    (void)d->sync_dir(d->ctx, two);         /* so that a power cut does not bring it back */
+    (void)d->sync_dir(d->ctx, file);         /* so that a power cut does not bring it back */
     return 0;
 }

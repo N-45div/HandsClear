@@ -61,6 +61,7 @@ int  sb_visit_ok(const char *s);
 /* Fill in the checksum before writing the record out. */
 void sb_roster_seal(sb_roster_t *r);
 
+/* A list never takes the last place unless SB_UNKNOWN is on it: SB_R_FULL. */
 int  sb_roster_enter(sb_roster_t *r, const char *name, const char *code);
 int  sb_roster_leave(sb_roster_t *r, const char *name, const char *code);
 /* The same with the visit: signing in keeps the id with the person; signing
@@ -134,8 +135,10 @@ int  sb_store_save(const sb_disk_t *d, const char *file, const sb_roster_t *r, i
  * anything fails before, the second copy still has them: they stay, and the
  * copies are made equal again with the old list, as far as that works. */
 int  sb_store_shrink(const sb_disk_t *d, const char *file, const sb_roster_t *next, const sb_roster_t *old);
-/* The list cannot be written: take away ONE copy, so that a restart does not
- * believe a record that is behind (it finds one copy: its names and unknown).
+/* The list cannot be written: take away ONE copy, the first, so that a restart
+ * does not believe a record that is behind (it finds one copy: its names and
+ * unknown). The second is always written last, so after a failed sign-out it
+ * is the one that still has the person.
  * The directory is synced after, so that a power cut does not bring it back. */
 int  sb_store_give_up(const sb_disk_t *d, const char *file);
 

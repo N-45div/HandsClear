@@ -76,11 +76,15 @@ static void bad_input(void)
     CHECK(sb_roster_enter(&r, "maya", "12a4") == SB_R_FORMAT);
     CHECK(sb_roster_enter(&r, SB_UNKNOWN, "1234") == SB_R_FORMAT);
     CHECK(r.n == 0);
-    for (int i = 0; i < SB_ROSTER_MAX; i++) {
+    for (int i = 0; i < SB_ROSTER_MAX - 1; i++) {
         char name[4] = { 'p', (char)('0' + i), 0 };
         CHECK(sb_roster_enter(&r, name, "1234") == SB_R_OK);
     }
-    CHECK(sb_roster_enter(&r, "late", "1234") == SB_R_FULL && r.n == SB_ROSTER_MAX);
+    /* The last place stays free: "unknown" must always fit. */
+    CHECK(sb_roster_enter(&r, "late", "1234") == SB_R_FULL && r.n == SB_ROSTER_MAX - 1);
+    sb_roster_add_unknown(&r);
+    CHECK(r.n == SB_ROSTER_MAX && !strcmp(r.who[SB_ROSTER_MAX - 1].name, SB_UNKNOWN));
+    r.n = SB_ROSTER_MAX - 1;                      /* as it was, for what follows */
 
     /* Records with a good checksum but nonsense inside. */
     sb_roster_t back;
@@ -302,8 +306,9 @@ static void two_copies(void)
         char nm[4] = { 'p', (char)('0' + i), 0 };
         sb_roster_enter(&fullone, nm, "1234");
     }
-    sb_roster_add_unknown(&fullone);                                            /* no room: just unknown */
-    CHECK(fullone.n == 1 && !strcmp(fullone.who[0].name, SB_UNKNOWN));
+    sb_roster_add_unknown(&fullone);                  /* seven names: the last place is for it */
+    CHECK(fullone.n == SB_ROSTER_MAX && !strcmp(fullone.who[0].name, "p0") &&
+          !strcmp(fullone.who[SB_ROSTER_MAX - 1].name, SB_UNKNOWN));
     CHECK(sb_roster_merge(&out, &a, 0, &b, 0) == -1 && out.n == 1 && !strcmp(out.who[0].name, SB_UNKNOWN));
     /* They differ: a person too many is safe, one too few is not. */
     CHECK(sb_roster_leave(&b, "ravi", "5678") == SB_R_OK);
@@ -596,6 +601,61 @@ static void on_disk(void)
     }
 }
 
+/* Astra's two stories, with failures at every step of every request. */
+static void two_stories(void)
+{
+    sb_roster_t seven = empty(), maya_ravi = empty(), only = empty(), more = empty();
+    for (int i = 0; i < SB_ROSTER_MAX - 1; i++) {
+        char nm[4] = { 'p', (char)('0' + i), 0 };
+        sb_roster_enter(&seven, nm, "1234");
+    }
+    CHECK(sb_roster_enter(&seven, "eighth", "1234") == SB_R_FULL);      /* never admitted */
+    sb_roster_enter(&maya_ravi, "maya", "1234");
+    sb_roster_enter(&maya_ravi, "ravi", "5678");
+    sb_roster_enter(&only, "ravi", "5678");
+    more = maya_ravi;
+    sb_roster_enter(&more, "zoe", "1357");
+    int replaced;
+
+    /* 1: seven inside, a request fails at any step (the eighth cannot come in, the
+     * unknown of a camera can): nothing is lost, and unknown is there. */
+    sb_roster_t eight = seven;
+    sb_roster_seen(&eight);                               /* no-op: somebody is on the list */
+    sb_roster_add_unknown(&eight);
+    for (int step = 0; step < 6; step++) {
+        put_both(&seven);
+        dk.fail_at = step;
+        dk.from_on = 1;
+        CHECK(sb_store_save(&mdisk, "r", &eight, &replaced) != 0);
+        dk.fail_at = -1;
+        dk.from_on = 0;
+        CHECK(sb_store_give_up(&mdisk, "r") == 0);
+        for (int cut = 0; cut < 2; cut++) {
+            sb_roster_t r = reload(cut, 1);
+            CHECK(r.n == SB_ROSTER_MAX && has(&r, "p0") && has(&r, "p6") && has(&r, SB_UNKNOWN));
+        }
+    }
+
+    /* 2: maya signs out and it fails after the first copy took its name; the
+     * write-back fails too; then zoe's sign-in fails. maya is still there. */
+    for (int step = 3; step < 5; step++) {         /* before the second rename */
+        put_both(&maya_ravi);
+        dk.fail_at = step;
+        dk.from_on = 1;
+        CHECK(sb_store_shrink(&mdisk, "r", &only, &maya_ravi) < 0);
+        CHECK(sb_store_save(&mdisk, "r", &more, &replaced) < 0);
+        dk.fail_at = -1;
+        dk.from_on = 0;
+        CHECK(sb_store_give_up(&mdisk, "r") == 0);
+        for (int cut = 0; cut < 2; cut++) {
+            for (int note = 0; note < 2; note++) {
+                sb_roster_t r = reload(cut, note);
+                CHECK(has(&r, "maya") && has(&r, "ravi"));
+            }
+        }
+    }
+}
+
 static void camera_ring(void)
 {
     /* A hand in view for 944 ms, one report every 16 ms (the ring held 16
@@ -648,6 +708,7 @@ int main(void)
     visits();
     old_files();
     on_disk();
+    two_stories();
     camera_ring();
     two_copies();
     printf(fails ? "roster_test: %d FAILED\n" : "roster_test: all passed\n", fails);
