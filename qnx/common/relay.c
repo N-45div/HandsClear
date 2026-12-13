@@ -27,8 +27,29 @@ static int put(sb_relay_t *r, const char *line, size_t n)
     return -1;
 }
 
+static unsigned long long stamp(const char *line, size_t n)
+{
+    unsigned long long t = 0;
+    size_t i = 0;
+    while (i < n && line[i] != ' ') i++;
+    for (i++; i < n && line[i] >= '0' && line[i] <= '9'; i++) t = t * 10 + (unsigned long long)(line[i] - '0');
+    return t;
+}
+
 static void keep(sb_relay_t *r, const char *line, size_t n)
 {
+    for (unsigned i = r->waiting; i-- > 0;) {
+        unsigned k = (r->first + i) % SB_RELAY_WAIT;
+        if (r->wait[k][0] != line[0]) {
+            continue;
+        }
+        /* The newest waiting one with the same word: one this soon after it adds nothing the keeper needs. */
+        unsigned long long t = stamp(line, n), last = stamp(r->wait[k], r->wait_n[k]);
+        if (t >= last && t - last < SB_RELAY_STEP_MS) {
+            return;
+        }
+        break;
+    }
     if (r->waiting == SB_RELAY_WAIT) {
         r->first = (r->first + 1) % SB_RELAY_WAIT;      /* the oldest goes */
         r->waiting--;

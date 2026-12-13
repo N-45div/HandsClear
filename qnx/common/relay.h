@@ -3,10 +3,11 @@
  *
  * One rule: a "hand" or "blind" that could not be delivered goes out before
  * anything newer, a "clear" above all. While one is waiting, nothing newer
- * is sent. Every veto that waits is kept, in order, so that the keeper sees how
- * long a hand was in view: SB_RELAY_WAIT of them, more than the camera sends
- * in the time the keeper believes a report (SB_CAM_FRESH_MS). When that is
- * full the oldest goes: it is too old to count anyway. The keeper judges the
+ * is sent. The vetoes that wait are kept in order, so that the keeper sees how
+ * long a hand was in view: of each word one per SB_RELAY_STEP_MS of the
+ * camera's stamps, SB_RELAY_WAIT in all. That covers more than
+ * the time the keeper believes a report (SB_CAM_FRESH_MS), however fast the
+ * camera sends, so when it is full the oldest goes: it is too old to count. The keeper judges the
  * stamps, so a veto that went out late is dropped by it if it is too old.
  *
  * Plain C, with the keeper behind three calls, so tests/relay_test.c runs anywhere.
@@ -16,7 +17,8 @@
 
 #include <stddef.h>
 
-#define SB_RELAY_WAIT 64           /* 2 s of reports at 30 a second */
+#define SB_RELAY_WAIT    128       /* two words, each at most one per 20 ms: 1.28 s, more than SB_CAM_FRESH_MS */
+#define SB_RELAY_STEP_MS 20        /* less than SB_CAM_HAND_STEP: the keeper allows that much at each end */
 
 typedef struct {
     int    (*open)(void *ctx);                                   /* a handle, or -1 */

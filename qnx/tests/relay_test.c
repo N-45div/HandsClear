@@ -1,12 +1,13 @@
 /* relay_test.c - a veto that could not be delivered goes out first. */
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "relay.h"
 
 static int fails, opens_fail, writes_fail, nsent;
-static char sent[128][64];
+static char sent[256][64];
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
 
 static int t_open(void *c) { (void)c; return opens_fail > 0 ? (opens_fail--, -1) : 3; }
@@ -98,14 +99,49 @@ int main(void)
               !strcmp(sent[2], runs[k][2]) && !strncmp(sent[3], "clear", 5));
     }
 
-    /* More than the queue holds: the newest stay, in order. */
+    /* The reviewer's flood: 65 reports 10 ms apart, hands at 1000 and 1300, blind between. Both hands arrive. */
     r = fresh();
-    opens_fail = SB_RELAY_WAIT + 10;
+    opens_fail = 65;
     char l[32];
-    for (int i = 0; i < SB_RELAY_WAIT + 10; i++) { snprintf(l, sizeof l, "hand %d", 1000 + i); LINE(r, l); }
-    LINE(r, "clear 9999");
-    snprintf(l, sizeof l, "hand %d", 1010);
-    CHECK(nsent == SB_RELAY_WAIT + 1 && !strcmp(sent[0], l));
+    for (int i = 0; i < 65; i++) {
+        int ms = 1000 + 10 * i;
+        snprintf(l, sizeof l, "%s %d", ms == 1000 || ms == 1300 ? "hand" : "blind", ms);
+        LINE(r, l);
+    }
+    LINE(r, "clear 1650");
+    int h1000 = 0, h1300 = 0;
+    for (int i = 0; i < nsent; i++) {
+        h1000 |= !strcmp(sent[i], "hand 1000");
+        h1300 |= !strcmp(sent[i], "hand 1300");
+    }
+    CHECK(h1000 && h1300 && !strcmp(sent[nsent - 1], "clear 1650"));
+
+    /* A flood of hands far longer than the keeper believes: the newest second stays, in order. */
+    r = fresh();
+    opens_fail = 400;
+    for (int i = 0; i < 400; i++) { snprintf(l, sizeof l, "hand %d", 1000 + 5 * i); LINE(r, l); }
+    LINE(r, "clear 3000");
+    int ok = nsent == (2995 - 1000) / SB_RELAY_STEP_MS + 2 || nsent == SB_RELAY_WAIT + 1;
+    for (int i = 1; ok && i < nsent - 1; i++) {
+        ok = atoi(sent[i] + 5) - atoi(sent[i - 1] + 5) >= SB_RELAY_STEP_MS &&
+             atoi(sent[i] + 5) - atoi(sent[i - 1] + 5) <= SB_RELAY_STEP_MS + 5;
+    }
+    CHECK(ok && 2995 - atoi(sent[0] + 5) >= 800);
+
+    /* Hand and blind in turn every 5 ms: both kept at their own pace, the first hand still there. */
+    r = fresh();
+    opens_fail = 400;
+    for (int i = 0; i < 400; i++) { snprintf(l, sizeof l, "%s %d", i % 2 ? "blind" : "hand", 1000 + 5 * i); LINE(r, l); }
+    LINE(r, "clear 3000");
+    int newest_hand = 0, oldest_hand = 1 << 30;
+    for (int i = 0; i < nsent; i++) {
+        if (!strncmp(sent[i], "hand ", 5)) {
+            int ms = atoi(sent[i] + 5);
+            newest_hand = ms > newest_hand ? ms : newest_hand;
+            oldest_hand = ms < oldest_hand ? ms : oldest_hand;
+        }
+    }
+    CHECK(newest_hand - oldest_hand >= 800 && !strcmp(sent[nsent - 1], "clear 3000"));
 
     /* Nothing waiting: a plain pass. A refusal (EINVAL) is not retried. */
     r = fresh();
