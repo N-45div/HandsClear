@@ -29,38 +29,31 @@ static int put(sb_relay_t *r, const char *line, size_t n)
 
 static void keep(sb_relay_t *r, const char *line, size_t n)
 {
-    if (!r->held_n) {
-        memcpy(r->held, line, n);
-        r->held_n = n;
-    } else if (!(line[0] == 'b' && r->last_n && r->last[0] == 'h')) {
-        memcpy(r->last, line, n);       /* the newest beside the first; a blind not over a hand */
-        r->last_n = n;
+    if (r->waiting == SB_RELAY_WAIT) {
+        r->first = (r->first + 1) % SB_RELAY_WAIT;      /* the oldest goes */
+        r->waiting--;
     }
+    unsigned k = (r->first + r->waiting++) % SB_RELAY_WAIT;
+    memcpy(r->wait[k], line, n);
+    r->wait_n[k] = n;
 }
 
 /* What waits, oldest first. 0 when nothing waits any more. */
 static int flush(sb_relay_t *r)
 {
-    if (r->held_n) {
-        if (put(r, r->held, r->held_n) != 0) {
+    while (r->waiting) {
+        if (put(r, r->wait[r->first], r->wait_n[r->first]) != 0) {
             return -1;
         }
-        memcpy(r->held, r->last, r->last_n);
-        r->held_n = r->last_n;
-        r->last_n = 0;
-    }
-    if (r->held_n) {
-        if (put(r, r->held, r->held_n) != 0) {
-            return -1;
-        }
-        r->held_n = 0;
+        r->first = (r->first + 1) % SB_RELAY_WAIT;
+        r->waiting--;
     }
     return 0;
 }
 
 void sb_relay_line(sb_relay_t *r, const char *line, size_t n)
 {
-    if (n == 0 || n > sizeof(r->held)) {
+    if (n == 0 || n > sizeof(r->wait[0])) {
         return;
     }
     if (flush(r) != 0) {
