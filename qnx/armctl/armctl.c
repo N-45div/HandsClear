@@ -552,8 +552,18 @@ int main(int argc, char **argv)
                 was_held = 0;
             }
             float target[3];
+            if (cycle_on && cyc.blocked) {
+                /* The way is not one the arm can take: the command is the pose it has. Nothing is
+                 * computed from a tip, which could move a joint that stands at its limit. */
+                sb_keep_pose(&geom, &st.meas, &qcmd, tip_cmd);
+                memcpy(hand_raw, tip_cmd, sizeof(hand_raw));
+                memcpy(cyc.p, tip_cmd, sizeof(cyc.p));
+                sb_lpf_reset(&lpf, tip_cmd);
+                nogo_active = 0;
+                goto commanded;
+            }
             if (cycle_on) {
-                if (!cyc.blocked) cycle_step(&cyc, tip_meas, st.meas.grip, &qcmd.grip);
+                cycle_step(&cyc, tip_meas, st.meas.grip, &qcmd.grip);
                 memcpy(target, cyc.p, sizeof(target));
             } else {
                 for (int i = 0; i < 3; i++) {
@@ -583,6 +593,7 @@ int main(int argc, char **argv)
             }
             if (!cycle_on) qcmd.grip = st.input.grip < 0.0f ? 0.0f : (st.input.grip > 1.0f ? 1.0f : st.input.grip);
         }
+commanded:
 
         /* ---- 3. heartbeat to the safety monitor ---- */
         if (!xchg_fail && !standalone &&

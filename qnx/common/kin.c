@@ -274,3 +274,9 @@ int sb_tip_step(const sb_geom_t *g, const float center[3], float radius,
     }
     return hit;
 }
+
+void sb_keep_pose(const sb_geom_t *g, const sb_joints_t *meas, sb_joints_t *cmd, float tip[3])
+{
+    *cmd = *meas;
+    sb_fk(g, meas->q, tip);
+}
