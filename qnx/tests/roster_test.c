@@ -658,6 +658,16 @@ static void two_stories(void)
 
 static void camera_ring(void)
 {
+    /* The thinning loses 1000 (it is within 25 ms of 1016, which came first):
+     * the run 1000..1300 is still 300 ms of hand. */
+    sb_cam_t t3 = { 0 };
+    CHECK(sb_cam_report(&t3, "hand 1016", 1320) == 0 && sb_cam_report(&t3, "hand 1000", 1320) == 0);
+    CHECK(sb_cam_report(&t3, "hand 1300", 1320) == 0 && sb_cam_person(&t3, 1320));
+    /* ...and 270 ms is still not. */
+    sb_cam_t t4 = { 0 };
+    CHECK(sb_cam_report(&t4, "hand 1000", 1280) == 0 && sb_cam_report(&t4, "hand 1270", 1280) == 0);
+    CHECK(!sb_cam_person(&t4, 1280));
+
     /* A hand in view for 944 ms, one report every 16 ms (the ring held 16
      * stamps, 240 ms, and never saw it), and at every rate down to one per ms. */
     for (int every = 1; every <= 16; every += 5) {

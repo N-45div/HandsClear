@@ -405,7 +405,8 @@ int sb_cam_person(const sb_cam_t *c, uint64_t now_ms)
             }
         }
     }
-    return newest - first >= SB_CAM_HAND_MS;
+    /* Thinning may have lost up to SB_CAM_HAND_STEP at each end of the run. */
+    return newest - first + SB_CAM_HAND_STEP >= SB_CAM_HAND_MS;
 }
 
 /* ---- the record on disk ---- */
