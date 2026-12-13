@@ -202,7 +202,7 @@ def cmd_jog(a):
     if st["flags"] & 0x02:
         sys.exit("E-stop is latched: close the switch, run 'resume', then jog")
     print("Local jog. The arm moves only while you hold a stick button down, slowly,")
-    print("and only 50/30/40/40 degrees (base, shoulder, elbow, gripper) from where it is now.")
+    print("and only 50/30/40/40 degrees (base, shoulder, elbow, gripper) from the rest pose (an arm outside that may only move back).")
     print("A left/right = base, A up/down = shoulder, B up/down = elbow, B left/right = gripper.")
     print("Never jog with a block in the jaws. Hands clear, adapter plug in reach. Ctrl+C to stop.")
     print("Keep every stick button up when it starts: the sticks move nothing until all were seen up.")
@@ -320,11 +320,18 @@ class Fault(Exception):
     pass
 
 
-# How far calibration may move each joint from the pose it starts in (tenths of a degree).
-# Shoulder 50: from the rest pose (upper arm up, forearm level) a shoulder 50 degrees forward
-# leaves the jaws at base_h + l1 sin 40 - l2 sin 50 = 55 + 71 - 92 = 34 mm over the table with
-# the sample lengths 55, 110, 120. A longer forearm sinks lower: the tool says so when it asks.
-CAL_SPAN = [500, 500, 400, 400]
+# How far calibration may move each joint from the REST POSE (HOME, the pose of the board after
+# park), in tenths of a degree, down and up in servo angle. It is a window around HOME, not around
+# the pose the arm happens to have, so that several runs cannot add up. An arm outside the window
+# may only move back towards it. The lowest the jaws can be, with the sample lengths 55, 110, 120,
+# is at the corner shoulder 50 degrees forward and the elbow at its low end (servo 119 degrees,
+# the forearm 73 degrees below level): z = 55 + 110 sin 40 + 120 sin(40 - 113) = 11 mm. The jog of the
+# board has a smaller window (37 mm at its worst corner). A longer forearm sinks lower: the tool
+# says so when it asks.
+HOME = [900, 450, 1420, 900]
+CAL_LO = [500, 500, 230, 400]
+CAL_HI = [500, 500, 400, 400]
+CAL_SPAN = [max(a, b) for a, b in zip(CAL_LO, CAL_HI)]
 RAMP = 3                      # tenths of a degree per 20 ms tick: 15 degrees a second
 SLOTS = {"base": 42, "shoulder": 41, "elbow": 47, "gripper": 21}   # GPIO of servo slot 1..4
 
@@ -338,8 +345,9 @@ class Driver:
         self.seq = 1
         self.t = list(board.status["servo"])
         self.goal = list(self.t)
-        self.lo = [max(0, v - w) for v, w in zip(self.t, CAL_SPAN)]
-        self.hi = [min(1800, v + w) for v, w in zip(self.t, CAL_SPAN)]
+        # The window is around HOME. Where the arm stands outside it, it may only go back.
+        self.lo = [max(0, min(h - w, v)) for h, w, v in zip(HOME, CAL_LO, self.t)]
+        self.hi = [min(1800, max(h + w, v)) for h, w, v in zip(HOME, CAL_HI, self.t)]
         getkey(0)            # keys are read one by one from here on
         board.fresh()
         board.send("H")      # the board ignores J until it has seen an H
@@ -417,8 +425,8 @@ class Driver:
         print(help_text)
         print("  keys: a/d or <-/-> = 1 deg,  A/D = 3 deg,  " +
               ",  ".join("%s = %s" % (k, d) for k, d in marks.items()) + ",  q = abort")
-        print("  (the joint can only move %d degrees either way from where it started)" %
-              (CAL_SPAN[i] // 10))
+        print("  (the joint stays within %d degrees down and %d up of the rest pose)" %
+              (CAL_LO[i] // 10, CAL_HI[i] // 10))
         got = {}
         last = 0
         while len(got) < len(marks):

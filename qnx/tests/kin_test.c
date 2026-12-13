@@ -173,6 +173,21 @@ int main(void)
     float under[3] = { 130, 0, 2 };
     check(sb_way_ok(&h, under, 130, 50, 90, 24, badp) != 0, "from below the table the way is refused");
 
+    /* A blocked way: the command is the pose the arm has. Astra's case, the elbow at its limit. */
+    setenv("SB_LIMITS", "-45,45,45,120,-125,-54", 1);
+    check(sb_geom_load(&h) == 0, "limits with the elbow at -54 loaded");
+    sb_joints_t meas = { { 0, DEG(120), DEG(-54) }, 0.7f }, cmd;
+    float tipm[3], tipc[3], ex[3];
+    sb_fk(&h, meas.q, tipm);
+    float nogo_far[3] = { 1000, 1000, 1000 };
+    sb_keep_pose(&h, &meas, &cmd, tipc);
+    check(memcmp(&cmd, &meas, sizeof(cmd)) == 0 && fabsf(tipc[0] - tipm[0]) + fabsf(tipc[2] - tipm[2]) < 1e-3f,
+          "a blocked way: the command is the pose it has, no joint moves");
+    float q2[SB_NJ] = { 0, DEG(120), DEG(-54) }, tip2[3];
+    sb_tip_step(&h, nogo_far, 0, tipm, 1.0f, 0.001f, q2, tip2, ex);
+    check(fabsf(q2[1] - meas.q[1]) + fabsf(q2[2] - meas.q[2]) > 1e-5f,
+          "(computing the command from the tip would move a joint here)");
+
     printf("%s\n", fails ? "KIN TEST FAILED" : "kin test passed");
     return fails ? 1 : 0;
 }

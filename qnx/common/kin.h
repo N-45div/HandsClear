@@ -44,6 +44,11 @@ int  sb_seg_ok(const sb_geom_t *g, const float a[3], const float b[3], int sampl
 int  sb_way_ok(const sb_geom_t *g, const float tip[3], float x, float y, float high,
                int samples, float bad[3]);
 
+/* The command that keeps the arm exactly where it is: the pose it has, the grip it has, and the
+ * tip that goes with it. Nothing is computed from the tip, so no joint can move, even one that
+ * stands at its limit. */
+void sb_keep_pose(const sb_geom_t *g, const sb_joints_t *meas, sb_joints_t *cmd, float tip[3]);
+
 /* Second-order Butterworth low-pass, one biquad per axis (double precision:
  * at fc/fs ~ 0.003 single precision coefficients are too coarse). */
 typedef struct {

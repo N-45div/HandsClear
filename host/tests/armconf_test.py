@@ -44,8 +44,7 @@ def test_sample():
         sign = -1 if invert >> i & 1 else 1
         servo = sorted(90 + sign * (lim[2 * i + k] - q90[i]) for k in (0, 1))
         home = armconf.HOME[i]
-        span = armlink.CAL_SPAN[i] / 10
-        check(servo[0] >= max(home - span, lo[i]) and servo[1] <= min(home + span, hi[i]),
+        check(servo[0] >= max(home - armlink.CAL_LO[i] / 10, lo[i]) and servo[1] <= min(home + armlink.CAL_HI[i] / 10, hi[i]),
               "sample arm.conf: the %s limits (servo %.0f to %.0f) are ones calib can produce" %
               (name, servo[0], servo[1]))
     m, why = armconf.cycle_margin(c["SB_LINKS"], lim, q90, invert,
@@ -110,7 +109,23 @@ def test_none():
         check("lengths" in str(e), "a file without the lengths says so")
 
 
+def test_grip():
+    rc, out = run(calib())
+    check(rc == 0 and "GRIP=70.0,105.0" in out, "jaws parked at 90 inside 70 to 105: the GRIP line is printed")
+    for lo, hi in ((890, 1050), (700, 910), (900, 1100), (1050, 900)):
+        cal = calib()
+        cal["gripper"] = {"open": lo, "closed": hi}
+        rc, out = run(cal)
+        check(rc == 1 and "GRIP=" not in out and "No GRIP line" in out and "narrower block" in out and
+              "horn" in out, "marked %d to %d: parked jaws not inside with 2 degrees to spare: no GRIP line, and what to do" %
+              (lo // 10, hi // 10))
+    cal = calib()
+    cal["gripper"] = {"open": 880, "closed": 1100}
+    check(run(cal)[0] == 0, "2 degrees to spare is enough")
+
+
 if __name__ == "__main__":
+    test_grip()
     test_sample()
     test_suggestion()
     test_none()

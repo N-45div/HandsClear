@@ -41,7 +41,11 @@ static const int LED_PIN = 48;
 
 static const int SLEW_STEP = 25;     /* tenths per 10 ms tick = 250 deg/s */
 static const int JOG_STEP = 2;       /* local jog at full stick = 20 deg/s, button held */
-/* Local jog stays this far from where it started, tenths of a degree. */
+/* Local jog stays within this window around HOME (the rest pose), tenths of a degree. The window
+ * does not follow the arm, so several sessions cannot add up. An arm that stands outside it
+ * already may only move back towards it. With the sample lengths (55, 110, 120 mm) the jaws are
+ * 37 mm over the table at the worst corner of the window: shoulder 30 degrees forward, elbow
+ * 40 degrees down (see host/tests/armlink_test.py). */
 static const int16_t JOG_SPAN[SBP_NSERVO] = { 500, 300, 400, 400 };
 static const uint32_t PARK_STEP_MS = 400;   /* one servo comes up per step */
 static const int JOY_DEAD = 80;      /* of 1000 */
@@ -275,8 +279,12 @@ static void handle_line(const char *line, size_t len)
                 hold = false;
                 freeze();
                 for (int i = 0; i < SBP_NSERVO; i++) {
-                    jog_lo[i] = out[i] - JOG_SPAN[i] < LIM_LO[i] ? LIM_LO[i] : out[i] - JOG_SPAN[i];
-                    jog_hi[i] = out[i] + JOG_SPAN[i] > LIM_HI[i] ? LIM_HI[i] : out[i] + JOG_SPAN[i];
+                    int lo = HOME[i] - JOG_SPAN[i], hi = HOME[i] + JOG_SPAN[i];
+                    if (lo < LIM_LO[i]) lo = LIM_LO[i];
+                    if (hi > LIM_HI[i]) hi = LIM_HI[i];
+                    /* outside the window already: only the way back is free */
+                    jog_lo[i] = (int16_t)(out[i] < lo ? out[i] : lo);
+                    jog_hi[i] = (int16_t)(out[i] > hi ? out[i] : hi);
                 }
             }
             last_rx_ms = now;       /* the host must keep sending L */
@@ -356,7 +364,7 @@ static void move_servos(uint32_t flags)
         freeze();
     } else if (local_mode) {
         /* Jog: A x -> base, A y -> shoulder, B y -> elbow, B x -> gripper,
-         * only while a stick button is held, and only near where it began. */
+         * only while a stick button is held, and only inside the window around HOME. */
         static const int MAP[SBP_NSERVO] = { 0, 1, 3, 2 };
         bool hit = false;
         if (!btn) {

@@ -171,24 +171,38 @@ int main(void)
     sb_board_frame(&g, &f);
     check(g.gen == gen, "but not every frame while it stays unknown");
 
-    /* Which replies answer a command of this run. */
+    /* Which frames are fresh: two random numbers, each answered exactly, in order. */
     sb_answer_t a;
-    sb_answer_flush(&a, 41);
-    check(!sb_answer_frame(&a, 41, 41) && !sb_answer_frame(&a, 900, 41) &&
-          !sb_answer_frame(&a, 930, 41) && !sb_answer_frame(&a, 40, 41),
-          "a reply to an old number, such as 900 to 930 after a restart at 41, does not count");
-    check(!sb_answer_frame(&a, 42, 41), "nor one to a number not sent yet");
-    check(sb_answer_frame(&a, 42, 60) == 2 && a.answered, "the first reply to a number sent after the floor counts");
-    check(sb_answer_frame(&a, 43, 60) == 1 && sb_answer_frame(&a, 40000, 60) == 1,
-          "later ones count without comparing, also 32768 commands on");
-    sb_answer_flush(&a, 60);
-    check(!sb_answer_frame(&a, 43, 70) && sb_answer_frame(&a, 61, 70) == 2, "a flush asks for a new reply");
-    sb_answer_flush(&a, 65530);
-    check(!sb_answer_frame(&a, 65529, 5) && sb_answer_frame(&a, 65535, 5) == 2,
-          "16-bit wrap: a number after the floor counts");
-    sb_answer_flush(&a, 65530);
-    check(sb_answer_frame(&a, 3, 5) == 2 && (sb_answer_flush(&a, 65530), !sb_answer_frame(&a, 6, 5)),
-          "16-bit wrap: a number past the last sent does not");
+    sb_answer_flush(&a, 1000, 2000);
+    check(sb_answer_number(&a) == 1000, "H carries the first number");
+    check(!sb_answer_frame(&a, 900) && !sb_answer_frame(&a, 930) && !sb_answer_frame(&a, 2000) &&
+          sb_answer_number(&a) == 1000, "old numbers, and the second one too early, do not count");
+    check(!sb_answer_frame(&a, 1000) && sb_answer_number(&a) == 2000, "the exact first answer asks for the second");
+    check(!sb_answer_frame(&a, 1000) && !sb_answer_frame(&a, 1001), "which is not the first again, nor a number next to it");
+    check(sb_answer_frame(&a, 2000) == 2 && sb_answer_frame(&a, 2001) == 1 && sb_answer_frame(&a, 7) == 1,
+          "after the exact second answer frames count, whatever number they carry");
+    sb_answer_flush(&a, 5, 5);
+    check(!sb_answer_frame(&a, 5) && sb_answer_number(&a) != 5, "the second number differs from the first");
+    /* Astra's stream: 31 frames that the board answered an earlier run (numbers 900 to 930), then
+     * neutral, then B held. Whatever number the driver starts with, it must not start the arm. */
+    int started = 0, control = 0;
+    for (uint32_t first = 0; first <= 65536; first++) {
+        int count_all = first == 65536;        /* the control: every frame taken as good */
+        sb_answer_flush(&a, (uint16_t)first, 40000);
+        sb_rearm_reset(&r);
+        memset(s.joy, 0, sizeof(s.joy));
+        for (int k = 0; k < 80; k++) {
+            uint16_t num = (uint16_t)(900 + (k < 31 ? k : 30));
+            int ans = count_all ? 1 : sb_answer_frame(&a, num);
+            if (ans == 2) sb_rearm_reset(&r);
+            if (!ans) continue;
+            if (frame(need, k >= 70) == SB_REARM) {
+                if (count_all) control++; else started++;
+            }
+        }
+    }
+    check(control == 1, "(that stream does start the arm when every frame is believed)");
+    check(started == 0, "all 65536 first numbers against an old stream of 31 frames: no start");
     /* B held since before the reply: no press until it was seen released after it. */
     sb_rearm_reset(&r);
     s.joy[0] = s.joy[1] = s.joy[2] = s.joy[3] = 0;

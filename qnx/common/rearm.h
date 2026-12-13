@@ -22,19 +22,22 @@ int sb_board_frame(sb_board_t *b, const sbp_status_t *st);
 /* No frame for too long, or the link failed. */
 void sb_board_lost(sb_board_t *b);
 
-/* Which status frames answer a command that this run sent, after the last change of the holds.
- * A frame counts only if its number is newer than the floor and not newer than the last
- * number sent, in 16-bit wrap arithmetic, so an old reply (an earlier run, a delayed line)
- * cannot be taken for one. After the first such reply the board is known to answer and the
- * later ones count without the comparison, however far they have counted since. */
+/* Which status frames are fresh, after the last change of the holds. The board keeps the number
+ * of the last command it took, so a line of old frames can carry any number. Numbers that count
+ * up from one start can meet such a line. So the driver sends a random number in H and repeats
+ * that same one until the board answers exactly it, then a second, independent random one in the
+ * same way. Only frames after the exact answer to the second count. After that the numbers count
+ * up as before. */
 typedef struct {
-    uint16_t floor;
-    int answered;
+    uint16_t want, second;
+    int stage;               /* 0: waiting for the first number, 1: for the second, 2: done */
 } sb_answer_t;
 
-void sb_answer_flush(sb_answer_t *a, uint16_t sent);
-/* 0: does not count. 1: counts. 2: counts, and it is the first reply since the flush. */
-int sb_answer_frame(sb_answer_t *a, uint16_t jseq, uint16_t sent);
+void sb_answer_flush(sb_answer_t *a, uint16_t first, uint16_t second);
+/* The number that H must carry now (the one in this stage). */
+uint16_t sb_answer_number(const sb_answer_t *a);
+/* 0: does not count. 1: counts. 2: counts, and it is the exact answer to the second number. */
+int sb_answer_frame(sb_answer_t *a, uint16_t jseq);
 
 typedef struct {
     uint32_t seq;

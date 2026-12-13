@@ -34,12 +34,17 @@ numbers that do not fit.
   Watch the arm with your own eyes.
 - No block until every stop has been tested (step 9). The first movement and all
   the stop tests are without a block.
-- Never jog with a block in the jaws.
 - `com_bridge.py` and `armlink.py` both need the COM port. Close `com_bridge.py`
   (Ctrl+C) before every `armlink.py` command. Start it again after.
 - Measure with a ruler only when the adapter is out.
 - The 5 V adapter must be strong enough. A 2 A one can be too weak for four servos
   at once. If servos twitch or the arm sinks, stop and pull the plug. Use a 5 V 3 to 4 A adapter.
+  Read the label of the adapter. If it says less than 3 A, get a stronger one before the arm
+  carries anything.
+- Before the arm moves after a park, the support must go. Never pull it out with the stop switch
+  closed. How: "Taking the support away" at the end of step 4.
+- Taking a block away: let the arm put it down, wait until it has gone up again, then open the
+  stop switch, and push the block out with a ruler from the side. Not with your fingers.
 
 ## 1. Wire the joysticks
 
@@ -58,6 +63,14 @@ Power the sticks from 3V3, never 5 V.
 | Servo signals: base, shoulder, elbow, gripper | GPIO42, GPIO41, GPIO47, GPIO21 |
 
 Joystick B's button is the start button. Nothing else starts the arm.
+
+The camera comes later, but its markers go up now, while nothing has power. Never reach into the
+cell later with the arm powered. Print them and put them where a hand cannot hide both without
+hiding the cell:
+
+```
+python host/vision/hands.py --markers markers.png
+```
 
 ## 2. Line the arm up with its servos (first time only)
 
@@ -131,6 +144,18 @@ The servos now hold the rest pose. If a part moves a lot, pull the plug. Then th
 pose was wrong, or the parts do not match the servos: do step 2.
 If `park` says it failed, do not plug in. Read the last section.
 
+### Taking the support away
+
+The arm now rests on the support, with power. Before it moves (calibration in step 5, the first
+movement in step 8) the support must go. In this order:
+
+1. Open the stop switch. The arm is held where it is.
+2. Pull the support out from the side. No finger between the support and the arm.
+3. Take your hand away from the arm.
+4. Close the stop switch. The board is `LATCHED` now.
+5. For calibration: run `python host/tools/armlink.py resume COM5`. For the first movement:
+   press B once (it only resets the board), wait a little, press B again (step 8).
+
 ## 5. Calibrate
 
 Calibration moves the arm, a little at a time and slowly. Before you start:
@@ -140,6 +165,7 @@ Calibration moves the arm, a little at a time and slowly. Before you start:
 - Hands out of the way.
 - The plug of the servo adapter within reach. Pull it if anything is wrong.
 - Shoulder and elbow start high above the table. Keep them high.
+- The support is out, as in "Taking the support away" (step 4), and the board is not latched.
 
 ```
 python host/tools/armlink.py calib COM5
@@ -152,7 +178,9 @@ It records an angle only after the board reported that angle back.
 
 The shoulder may lean up to 50 degrees forward. Leaning forward lowers the jaws.
 Watch them. Mark the limit while the jaws are still at least 3 cm over the table.
-The elbow and the base have a smaller range.
+The elbow and the base have a smaller range, and the elbow may go down only 23 degrees from level.
+The range is measured from the rest pose, not from where the arm stands. Starting `calib` again
+does not give more. An arm that stands outside the range can only move back into it.
 
 The gripper: lay the block on the table beside the arm, out of its reach. Open the jaws
 and mark it. Then close them until the gap looks a little narrower than the block. You judge
@@ -170,6 +198,10 @@ It asks three lengths in mm: table to the shoulder shaft, shoulder shaft to
 elbow shaft, elbow shaft to the middle between the jaws. Measure with the adapter out.
 The lengths are added to the file.
 
+The adapter is out now, so the board did not see that power was lost. Do step 4 again, from the
+reset button: then the support is in place, so you take it away again as before.
+Then you may plug the adapter in.
+
 Then turn it into numbers. This checks that the pins are in the right order too:
 
 ```
@@ -178,6 +210,10 @@ python host/tools/armconf.py arm_calib.json
 
 It also prints a suggestion for `POINTS`, `PICK` and `CARRY` that fits your lengths and limits.
 If nothing fits, it says which limit is in the way.
+
+If it prints no `GRIP` line, the jaws at rest (90 degrees, half open) are not inside the angles
+you marked, with 2 degrees to spare. Use a narrower block, so that the closed gap is wider, or fit
+the gripper horn again with the jaws half open at rest (step 2), and calibrate again.
 
 ## 6. Write arm.conf
 
@@ -205,19 +241,15 @@ Also check `GRIP`. The second number is the servo angle of the closed jaws. Star
 and later) and see if the block slips. If it does, make the second number 3 degrees
 further from the first one, and run again. Change it by 3 degrees between runs, never
 more. The servo must not strain or hum.
-Do not find it with `jog` and a block in the jaws: never jog with a block.
+Never move the arm by hand or by stick with a block in the jaws.
 
-`python host/tools/armlink.py jog COM5` is for looking at the arm without a block.
-Close `com_bridge.py` first. Jog starts only after one hold from the tool, and moves
-only while you hold a stick button, after you let go of all of them once. It moves
-only a short way from where it began. If the link is lost for a moment it ends and
-says so. Run it again if you want to go on. Ctrl+C when done.
+You do not need `armlink.py jog` for anything in this guide.
 
 The two block places must be far enough apart for the arm to move between them.
 
 ## 7. Start the stack
 
-Close the monitor and `jog` windows first: only one program may use the COM port.
+Close the monitor window first: only one program may use the COM port.
 All `armlink.py` commands are done by now. `com_bridge.py` is the only one that keeps the port.
 The commands start from the repository folder.
 The board must be parked and the adapter plugged in (step 4).
@@ -266,16 +298,21 @@ If you see `outside joint or grip limits`, the rest pose is outside your `SB_LIM
 
 ## 8. The first movement
 
-The arm stands still until you press joystick B's button. Stand clear. Keep a hand at the adapter plug,
-but not in the arm's path. Press the button once.
+The support is out (step 4) and the stop switch is closed. The arm stands still until you press
+joystick B's button. Stand clear. Keep a hand at the adapter plug, but not in the arm's path.
+Press the button once. If the board was latched, that press only resets it: wait a little and press
+again.
 
 The software forgets any old step whenever the controller starts or the board lost its pose.
 It then never closes the jaws first. What must happen, slowly:
 
 1. The jaws are not fully open, so the controller keeps them as they are.
    (If they are fully open, it starts a normal cycle instead.)
-2. The arm lifts straight up to the `CARRY` height.
-3. It moves across at that height to the nearer block place, and goes down.
+2. The arm lifts straight up to the `CARRY` height. If it stands higher than that already, it stays
+   at its height. From the rest pose it is higher: the rest pose is the shoulder height plus the
+   upper arm, far above `CARRY`.
+3. It moves across, at the height it has, or at the `CARRY` height if that is higher, to the nearer
+   block place, and goes down.
 4. It opens the jaws there. With one block and two places, the nearer place is right for both ways
    the block may be going.
 5. Then it picks and carries the block between the two places, again and again.
@@ -315,16 +352,22 @@ signal and the arm falls.
 
 ## 10. Turn the camera on
 
-Only after every stop test passed. Start the stack again in WSL, now without `CELL_ARGS`:
-with the real arm, needing the camera is the default.
+Only after every stop test passed. The markers are up already (step 1).
+
+1. Stop the stack. In WSL: `ssh root@172.31.1.246 /data/surgbot/surgbot-stop.sh`
+2. Start the cell screen, in WSL, and leave it open: `python3 host/dashboard/server.py`
+3. Start the stack again, now without `CELL_ARGS`. With the real arm, needing the camera is then the default:
 
 ```
 ssh root@172.31.1.246 'DEVARM_ARGS="-s /dev/ser2" SAFETY_ARGS="-w 40000 -m 64" /data/surgbot/surgbot-start.sh'
 ```
 
-Put up the two markers and start the cell screen and the detector, as in
-[build.md](build.md#the-camera-ai).
-The arm is held until the camera says the cell is clear. Press B. Cover the camera: the arm must stop.
+4. In Windows, and leave it open: `pip install opencv-contrib-python`, then `python host/vision/hands.py`.
+   It uses the first camera and the cell screen on this laptop.
+
+The arm is held until the camera says the cell is clear. If it says that somebody may be inside,
+give the `override unknown` command of step 7 again. Press B (twice, if the board says it was
+latched). Hold a sheet of paper in front of the lens, with your hands away from the arm: the arm must stop.
 
 ## 11. The first block
 
@@ -337,8 +380,10 @@ A light block only. A stall is not noticed, so the jaws can open above the table
    with open jaws and picks the block up.
 4. Watch one whole round at `SPEED` 20. Then you may repeat the stop tests with the block, one by one.
 
-Before you start the stack again or park, take the block away: after a fresh start the arm first
-goes down with half closed jaws, and a block standing there would be hit.
+Before you stop the stack, start it again or park, take the block away: let the arm put it down,
+wait until the arm has gone up again, open the stop switch, and push the block out with a ruler from
+the side. After a fresh start the arm first goes down with half closed jaws, and a block standing
+there would be hit.
 
 ## When it does not work
 
