@@ -121,7 +121,7 @@ rx.settimeout(3)
 
 def start(fresh):
     """Start the stack on the target. fresh: forget who is inside."""
-    rc, out = vm(("rm -f /data/surgbot/roster.e2e; " if fresh else "") + START)
+    rc, out = vm(("rm -f /data/surgbot/roster.e2e /data/surgbot/roster.e2e.2; " if fresh else "") + START)
     check(rc == 0, "the stack starts with the numbers of arm.conf: " + out[-80:].replace("\n", " "))
     time.sleep(2)
     if fresh:
@@ -200,9 +200,21 @@ def watch(duration, mask, pose=None):
         if c["hold"] != mask:
             raise RuntimeError(f"expected hold {mask}, got {c['hold']}")
         if pose and (pose["qm"] != c["qm"] or pose["grip"] != c["grip"]):
-            raise RuntimeError("pose changed while held")
+            moved = max(abs(x - y) for x, y in zip(pose["qm"] + [pose["grip"]], c["qm"] + [c["grip"]]))
+            raise RuntimeError("pose changed while held: by %.3f, %.0f ms after the hold was first seen (%s -> %s)"
+                               % (moved, 1000 * (time.monotonic() - end + duration), pose["qm"], c["qm"]))
         if time.monotonic() >= end:
             return c
+
+
+def settle(first):
+    """The driver shows a hold before its H has reached the board: the board may still finish the
+    step it was on. Then nothing may move, and until then hardly anything (1 degree)."""
+    time.sleep(0.1)
+    c = receive()
+    moved = max(abs(a - b) for a, b in zip(first["qm"], c["qm"]))
+    check(moved < 0.0175, "on the way to the board the arm moved %.2f degrees" % (moved * 57.3))
+    return c
 
 
 def stop_at(mask, what, board_lag=0.0):
@@ -338,7 +350,7 @@ def run():
     # A person signs in while a block is carried.
     old = carrying()
     command("in maya 2468")
-    c = until(lambda f: f["hold"] & PEOPLE, "sign-in holds the arm for people")
+    c = settle(until(lambda f: f["hold"] & PEOPLE, "sign-in holds the arm for people"))
     c = watch(0.6, PEOPLE | REARM, c)
     press(PEOPLE, c)
     joy(b=1)                          # B is held down while she signs out
@@ -442,7 +454,7 @@ def run():
     # The cell keeper dies.
     carrying()
     vm("slay -Q -f -s SIGKILL cell")
-    c = until(lambda f: f["hold"] & CELL and f["hold"] & REARM, "keeper gone: the arm holds")
+    c = settle(until(lambda f: f["hold"] & CELL and f["hold"] & REARM, "keeper gone: the arm holds"))
     still = watch(0.8, c["hold"], c)
     press(CELL & still["hold"], still)
     vm("cd /data/surgbot; nohup bin/cell -N -f /data/surgbot/roster.e2e </dev/null >>log/e2e.log 2>&1 &")
