@@ -69,21 +69,32 @@ void sb_board_lost(sb_board_t *b)
     b->gen++;
 }
 
-void sb_answer_flush(sb_answer_t *a, uint16_t sent)
+void sb_answer_flush(sb_answer_t *a, uint16_t first, uint16_t second)
 {
-    a->floor = sent;
-    a->answered = 0;
+    a->want = first;
+    a->second = second == first ? (uint16_t)(second + 1) : second;
+    a->stage = 0;
 }
 
-int sb_answer_frame(sb_answer_t *a, uint16_t jseq, uint16_t sent)
+uint16_t sb_answer_number(const sb_answer_t *a)
 {
-    if (a->answered) {
+    return a->want;
+}
+
+int sb_answer_frame(sb_answer_t *a, uint16_t jseq)
+{
+    if (a->stage == 2) {
         return 1;
     }
-    if ((int16_t)(uint16_t)(jseq - a->floor) <= 0 || (int16_t)(uint16_t)(sent - jseq) < 0) {
+    if (jseq != a->want) {
         return 0;
     }
-    a->answered = 1;
+    if (a->stage == 0) {
+        a->stage = 1;
+        a->want = a->second;
+        return 0;
+    }
+    a->stage = 2;
     return 2;
 }
 

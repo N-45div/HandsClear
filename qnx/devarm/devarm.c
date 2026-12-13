@@ -219,8 +219,8 @@ static struct {
     unsigned joy_invert;               /* bit per axis: A x, A y, B x, B y */
 
     uint64_t tx_ns;
-    uint16_t jseq;           /* the last number sent, from a random start */
-    sb_answer_t ans;         /* a frame counts only if it answers a number sent after the last hold change */
+    uint16_t jseq;           /* the last number sent */
+    sb_answer_t ans;         /* a frame counts only after two random numbers were answered exactly */
     int      silent;         /* no frame for longer than the link allows */
     /* Every status frame since the last exchange. The line delivers them in
      * clumps, and the re-arm gesture must see each one in order. */
@@ -515,6 +515,22 @@ static int ser_open(const char *dev, int baud)
     return 0;
 }
 
+/* A new random 16-bit number: from the clock, a counter and the process. */
+static uint16_t rnd16(void)
+{
+    static uint32_t n;
+    uint64_t x = sb_now_ns() ^ ((uint64_t)++n * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)getpid() << 32);
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ull; x ^= x >> 29;
+    return (uint16_t)x;
+}
+
+/* After a flush the board must answer two random numbers, one after the other, exactly. */
+static void ser_answer_flush(void)
+{
+    uint16_t first = rnd16(), second = rnd16();
+    sb_answer_flush(&ser.ans, first, second);
+}
+
 /* Only an exchange may accept a press. Reads can discover a fault. */
 static void ser_update(uint64_t now, int exchange)
 {
@@ -539,7 +555,7 @@ static void ser_update(uint64_t now, int exchange)
     }
     if (ser.flush) {
         ser.qn = 0;
-        sb_answer_flush(&ser.ans, ser.jseq);   /* nor frames still on the line: the board must answer a new number */
+        ser_answer_flush();   /* nor frames still on the line: the board must answer two new numbers */
         ser.flush = 0;
     }
     ser.pending = 0;
@@ -566,11 +582,12 @@ static void ser_update(uint64_t now, int exchange)
     }
     for (unsigned k = 0; exchange && k < ser.qn; k++) {
         const sbp_status_t *f = &ser.q[k];
-        int answer = sb_answer_frame(&ser.ans, (uint16_t)f->jseq, ser.jseq);
+        int answer = sb_answer_frame(&ser.ans, (uint16_t)f->jseq);
         if (!answer) {
-            continue;           /* made before the hold was last changed, or not a number of this run */
+            continue;           /* made before the hold was last changed, or not the numbers asked for */
         }
         if (answer == 2) {
+            ser.jseq = sb_answer_number(&ser.ans);   /* from here the numbers count up */
             sb_rearm_reset(&ser.rearm);     /* B must be seen released after this first reply */
         }
         int down = (f->btn & SBP_BTN_B) != 0;
@@ -638,7 +655,9 @@ static void ser_transmit(uint64_t now)
     ser.tx_ns = now;
     if (g.hold | g.board_hold) {
         char h[16];
-        snprintf(h, sizeof h, "H,%u", (unsigned)++ser.jseq);
+        /* Until two random numbers were answered, the same number again and again. */
+        unsigned num = ser.ans.stage < 2 ? sb_answer_number(&ser.ans) : (unsigned)++ser.jseq;
+        snprintf(h, sizeof h, "H,%u", num);
         ser_send(h);
         return;
     }
@@ -1252,12 +1271,7 @@ int main(int argc, char **argv)
         }
         ser.grip_open = grip[0];
         ser.grip_closed = grip[1];
-        /* Numbers sent to the board start somewhere new every run: a reply the board kept
-         * from an earlier run is then not taken for one to a number of this run. */
-        uint64_t x = sb_now_ns() ^ ((uint64_t)getpid() << 32);
-        x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33;
-        ser.jseq = (uint16_t)x;
-        sb_answer_flush(&ser.ans, ser.jseq);
+        ser_answer_flush();
         g.cmd = g.meas;
         if (ser_open(dev, baud) != 0) {
             return 1;
