@@ -3,8 +3,10 @@
  *
  * One rule: a "hand" or "blind" that could not be delivered goes out before
  * anything newer, a "clear" above all. While one is waiting, nothing newer
- * is sent except newer vetoes, which take its place. The keeper judges the
- * stamps, so a veto that went out late is dropped by it if it is too old.
+ * is sent. The first veto that waits is kept, and the newest beside it (a
+ * "blind" does not push out a waiting "hand"), so that the keeper sees how
+ * long a hand was in view. The keeper judges the stamps, so a veto that went
+ * out late is dropped by it if it is too old.
  *
  * Plain C, with the keeper behind three calls, so tests/relay_test.c runs anywhere.
  */
@@ -19,8 +21,10 @@ typedef struct {
     void   (*close)(void *ctx, int fd);
     void   *ctx;
     int     fd;                    /* start with -1 */
-    char    held[64];
+    char    held[64];              /* the first veto that waits */
     size_t  held_n;
+    char    last[64];              /* the newest one that waits after it */
+    size_t  last_n;
 } sb_relay_t;
 
 /* One line, in the order they came. */

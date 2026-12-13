@@ -29,8 +29,33 @@ static int put(sb_relay_t *r, const char *line, size_t n)
 
 static void keep(sb_relay_t *r, const char *line, size_t n)
 {
-    memcpy(r->held, line, n);
-    r->held_n = n;
+    if (!r->held_n) {
+        memcpy(r->held, line, n);
+        r->held_n = n;
+    } else if (!(line[0] == 'b' && r->last_n && r->last[0] == 'h')) {
+        memcpy(r->last, line, n);       /* the newest beside the first; a blind not over a hand */
+        r->last_n = n;
+    }
+}
+
+/* What waits, oldest first. 0 when nothing waits any more. */
+static int flush(sb_relay_t *r)
+{
+    if (r->held_n) {
+        if (put(r, r->held, r->held_n) != 0) {
+            return -1;
+        }
+        memcpy(r->held, r->last, r->last_n);
+        r->held_n = r->last_n;
+        r->last_n = 0;
+    }
+    if (r->held_n) {
+        if (put(r, r->held, r->held_n) != 0) {
+            return -1;
+        }
+        r->held_n = 0;
+    }
+    return 0;
 }
 
 void sb_relay_line(sb_relay_t *r, const char *line, size_t n)
@@ -38,12 +63,9 @@ void sb_relay_line(sb_relay_t *r, const char *line, size_t n)
     if (n == 0 || n > sizeof(r->held)) {
         return;
     }
-    if (r->held_n && put(r, r->held, r->held_n) == 0) {
-        r->held_n = 0;
-    }
-    if (r->held_n) {
-        if (line[0] == 'h' || (line[0] == 'b' && r->held[0] != 'h')) {
-            keep(r, line, n);       /* the newer veto takes its place, but a "blind" not that of a hand; a "clear" is dropped */
+    if (flush(r) != 0) {
+        if (veto(line)) {
+            keep(r, line, n);       /* a "clear" waits for no one: it is dropped */
         }
         return;
     }

@@ -62,15 +62,27 @@ int main(void)
     opens_fail = 1;
     LINE(r, "blind 1100");
     LINE(r, "clear 1200");
-    CHECK(nsent == 2 && !strcmp(sent[0], "blind 1100") && !strcmp(sent[1], "clear 1200"));
+    CHECK(nsent == 3 && !strcmp(sent[0], "blind 1000") && !strcmp(sent[1], "blind 1100") && !strcmp(sent[2], "clear 1200"));
+
+    /* Both ends of a hand that waited: the keeper must see how long it was in view. */
+    r = fresh();
+    opens_fail = 1;
+    LINE(r, "hand 1000");
+    opens_fail = 1;
+    LINE(r, "hand 1150");
+    opens_fail = 1;
+    LINE(r, "hand 1300");
+    LINE(r, "clear 1320");
+    CHECK(nsent == 3 && !strcmp(sent[0], "hand 1000") && !strcmp(sent[1], "hand 1300") && !strcmp(sent[2], "clear 1320"));
 
     /* But a "blind" does not take the place of a waiting hand: that is a person. */
     r = fresh();
-    opens_fail = 2;
+    opens_fail = 3;
     LINE(r, "hand 1000");
+    LINE(r, "hand 1050");
     LINE(r, "blind 1100");
     LINE(r, "clear 1200");
-    CHECK(nsent == 2 && !strcmp(sent[0], "hand 1000") && !strcmp(sent[1], "clear 1200"));
+    CHECK(nsent == 3 && !strcmp(sent[0], "hand 1000") && !strcmp(sent[1], "hand 1050") && !strcmp(sent[2], "clear 1200"));
 
     /* Nothing waiting: a plain pass. A refusal (EINVAL) is not retried. */
     r = fresh();

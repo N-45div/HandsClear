@@ -146,8 +146,8 @@
     <text x="1061" y="917" font-size="14" fill="#ffffff" text-anchor="middle">+</text>
     <text x="1095" y="945" font-size="13" fill="#ffffff" text-anchor="middle">DC jack (screw terminal)</text>
     <rect x="1250" y="880" width="200" height="80" rx="10" fill="#2a2a2a"/>
-    <text x="1350" y="915" font-size="15" font-weight="700" fill="#ffffff" text-anchor="middle">5V 3-4 A adapter</text>
-    <text x="1350" y="938" font-size="12" fill="#c8ced6" text-anchor="middle">2 A can be too weak for 4 servos</text>
+    <text x="1350" y="915" font-size="15" font-weight="700" fill="#ffffff" text-anchor="middle">5V adapter, 4 A or more</text>
+    <text x="1350" y="938" font-size="12" fill="#c8ced6" text-anchor="middle">2 or 3 A: too weak</text>
   </g>
 
   <!-- assembly order -->

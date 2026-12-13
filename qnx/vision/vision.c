@@ -73,7 +73,7 @@ int main(int argc, char **argv)
     }
     sb_log(SLOG2_INFO, "camera reports on :%d, running as uid %d", port, (int)geteuid());
 
-    sb_relay_t relay = { k_open, k_write, k_close, NULL, -1, "", 0 };
+    sb_relay_t relay = { k_open, k_write, k_close, NULL, -1, "", 0, "", 0 };
     for (;;) {
         char buf[64], newer[64];
         ssize_t n = recv(rx, buf, sizeof(buf), 0), m;

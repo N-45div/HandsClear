@@ -37,10 +37,9 @@ numbers that do not fit.
 - `com_bridge.py` and `armlink.py` both need the COM port. Close `com_bridge.py`
   (Ctrl+C) before every `armlink.py` command. Start it again after.
 - Measure with a ruler only when the adapter is out.
-- The 5 V adapter must be strong enough. A 2 A one can be too weak for four servos
-  at once. If servos twitch or the arm sinks, stop and pull the plug. Use a 5 V 3 to 4 A adapter.
-  Read the label of the adapter. If it says less than 3 A, get a stronger one before the arm
-  carries anything.
+- The 5 V adapter must be strong enough. Four servos that strain at once can draw more than
+  3 A. Read the label: use a 5 V adapter of 4 A or more, before the first park with the
+  parts on the servos. If servos twitch or the arm sinks, stop and pull the plug.
 - Before the arm moves after a park, the support must go. Never pull it out with the stop switch
   closed. How: "Taking the support away" at the end of step 4.
 - Taking a block away: let the arm put it down, wait until it has gone up again, then open the
@@ -154,7 +153,7 @@ movement in step 8) the support must go. In this order:
 3. Take your hand away from the arm.
 4. Close the stop switch. The board is `LATCHED` now.
 5. For calibration: run `python host/tools/armlink.py resume COM5`. For the first movement:
-   press B once (it only resets the board), wait a little, press B again (step 8).
+   nothing now. Step 8 says when to press B.
 
 ## 5. Calibrate
 
@@ -322,7 +321,8 @@ It then never closes the jaws first. What must happen, slowly:
 Do this with no block. The jaws close on nothing, on the gap you marked.
 If the arm cannot take that way from where it stands (the way up, across and down),
 it does not move at all. It writes a plain sentence to the log:
-`ssh root@172.31.1.246 slog2info | grep armctl`. Park the arm (step 4), then press B again.
+`ssh root@172.31.1.246 slog2info | grep armctl`. Cut the power as in step 12 (stop switch open,
+support under the arm, then the plug), park the arm (step 4), then press B again.
 
 Nothing may jump. The jaws open only at the bottom, over a block place.
 Pull the plug (step 12) if anything is wrong. Watch one whole round at `SPEED` 20.
@@ -396,8 +396,8 @@ there would be hit.
 | `board pose unknown` | Step 4. |
 | `park` says the board already has a pose | Adapter out, arm on its support, press the reset button on the board, `resume`, then `park` (step 4). |
 | `park` fails | Do not plug in the adapter. Check the stop switch, `resume`, and the link. Try again. |
-| The arm does not move after B, and the log says it cannot take the way | Park the arm (step 4), then press B again. |
-| Servos twitch, or the arm sinks, when all four are powered | Pull the plug. The adapter is too weak. Use a 5 V 3 to 4 A one. |
+| The arm does not move after B, and the log says it cannot take the way | Step 12 first (stop switch open, support under, plug out), then park (step 4), then press B again. |
+| Servos twitch, or the arm sinks, when all four are powered | Pull the plug. The adapter is too weak. Use a 5 V one of 4 A or more. |
 | `outside joint or grip limits` | The pose of the board does not fit `SB_LIMITS`. Check `Q90`, `INVERT`, `SB_LIMITS`. |
 | `board link  no status frame yet` | Is `com_bridge.py` running? Is the VM started with `ARM_SERIAL=tcp:...`? Is the COM port free? |
 | B does nothing | `cat /dev/surgarm`. Read `hold`. People inside: sign them out. Stop switch open: close it. Wait one second with the stick centred, then press. |
