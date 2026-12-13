@@ -58,11 +58,19 @@ int main(void)
     /* A newer veto takes the place of a waiting one; order kept. */
     r = fresh();
     opens_fail = 1;
-    LINE(r, "hand 1000");
+    LINE(r, "blind 1000");
     opens_fail = 1;
     LINE(r, "blind 1100");
     LINE(r, "clear 1200");
     CHECK(nsent == 2 && !strcmp(sent[0], "blind 1100") && !strcmp(sent[1], "clear 1200"));
+
+    /* But a "blind" does not take the place of a waiting hand: that is a person. */
+    r = fresh();
+    opens_fail = 2;
+    LINE(r, "hand 1000");
+    LINE(r, "blind 1100");
+    LINE(r, "clear 1200");
+    CHECK(nsent == 2 && !strcmp(sent[0], "hand 1000") && !strcmp(sent[1], "clear 1200"));
 
     /* Nothing waiting: a plain pass. A refusal (EINVAL) is not retried. */
     r = fresh();

@@ -198,11 +198,10 @@ It asks three lengths in mm: table to the shoulder shaft, shoulder shaft to
 elbow shaft, elbow shaft to the middle between the jaws. Measure with the adapter out.
 The lengths are added to the file.
 
-The adapter is out now, so the board did not see that power was lost. Do step 4 again, from the
-reset button: then the support is in place, so you take it away again as before.
-Then you may plug the adapter in.
+Leave the arm like this, on its support with the adapter out, until step 7. The board did not see
+that power was lost, so the arm is parked again there.
 
-Then turn it into numbers. This checks that the pins are in the right order too:
+Now turn the angles into numbers. This checks that the pins are in the right order too:
 
 ```
 python host/tools/armconf.py arm_calib.json
@@ -252,9 +251,12 @@ The two block places must be far enough apart for the arm to move between them.
 Close the monitor window first: only one program may use the COM port.
 All `armlink.py` commands are done by now. `com_bridge.py` is the only one that keeps the port.
 The commands start from the repository folder.
-The board must be parked and the adapter plugged in (step 4).
+Do step 4 now, all of it: the reset button, `resume`, `park`, the adapter, and taking the support away.
 
 1. In WSL: `ARM_SERIAL=tcp:127.0.0.1:7000,server,nowait host/scripts/vm-start.sh`
+   It must say `arm board on the target's second serial port`. If it says `VM already running`, the
+   machine runs without the arm: stop it with
+   `(source ~/qnx800/qnxsdp-env.sh; cd ~/qnxvm && mkqnximage --stop)` and start it again like this.
 2. In Windows, and leave it open: `python host/tools/com_bridge.py COM5`
 3. In WSL: `host/scripts/deploy.sh`
 4. In WSL, with your edited file: `scp arm.conf root@172.31.1.246:/data/surgbot/arm.conf`
@@ -276,7 +278,7 @@ A missing `arm.conf`, a missing number or a bad number stops the script at once
 with a plain sentence and **nothing is started**.
 Fix the file, copy it again, and run item 5 of this list again.
 The script also checks the first path from the rest pose: straight up, across at
-carry height, then down. It never goes diagonally down. If that path does not fit
+carry height or higher, then down. It never goes diagonally down. If that path does not fit
 your limits, it refuses.
 
 The first time, the keeper does not know who is inside. If the cell is empty:
@@ -291,8 +293,8 @@ Now look at the driver:
 ssh root@172.31.1.246 'cat /dev/surgarm'
 ```
 
-You must see `backend serial`, a `board link` line that counts status frames, and `hold` with only
-`REARM`. The joint angles must be near the rest pose. If you see `board pose unknown` do step 4.
+You must see `backend serial`, a `board link` line that counts status frames, and `hold` with
+`REARM`. `ESTOP` beside it is right as long as the board is still latched from the stop switch. The joint angles must be near the rest pose. If you see `board pose unknown` do step 4.
 If you see `outside joint or grip limits`, the rest pose is outside your `SB_LIMITS`. Check
 `Q90`, `INVERT` and `SB_LIMITS`.
 

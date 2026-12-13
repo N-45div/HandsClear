@@ -42,8 +42,8 @@ void sb_relay_line(sb_relay_t *r, const char *line, size_t n)
         r->held_n = 0;
     }
     if (r->held_n) {
-        if (veto(line)) {
-            keep(r, line, n);       /* the newer veto takes its place; a "clear" waits for no one: it is dropped */
+        if (line[0] == 'h' || (line[0] == 'b' && r->held[0] != 'h')) {
+            keep(r, line, n);       /* the newer veto takes its place, but a "blind" not that of a hand; a "clear" is dropped */
         }
         return;
     }
