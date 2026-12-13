@@ -434,11 +434,11 @@ int main(int argc, char **argv)
     st = last_status();
     check(st.servo[0] > j0 && st.servo[0] <= j0 + 25, "local jog: a held button moves the base slowly");
     jog(5000);
-    check(last_status().servo[0] == j0 + JOG_SPAN[0], "local jog: stops 50 degrees from where it began");
+    check(last_status().servo[0] == HOME[0] + JOG_SPAN[0], "local jog: stops 50 degrees from the rest pose, not from where it began");
     fake_adc[JOY_PIN[0]] = 2048;
     follow(50, seq, 900, 900, 900, 900);
     st = last_status();
-    check((st.flags & SBP_F_LOCAL) && st.servo[0] == j0 + JOG_SPAN[0], "local jog: J frames are ignored");
+    check((st.flags & SBP_F_LOCAL) && st.servo[0] == HOME[0] + JOG_SPAN[0], "local jog: J frames are ignored");
     fake_adc[JOY_PIN[0]] = 0;
     run(150);
     int16_t stopped_at = last_status().servo[0];
@@ -461,6 +461,8 @@ int main(int argc, char **argv)
     fake_adc[JOY_PIN[0]] = 2048;
 
     /* A jog that lost the link does not start again by itself. */
+    send("H\n");
+    follow(400, seq, HOME[0], 900, 900, 900);      /* back to the middle, so there is room to move */
     send("H\n");
     run(10);
     fake_pin[38] = HIGH;
@@ -488,6 +490,31 @@ int main(int argc, char **argv)
     fake_pin[38] = LOW;
     jog(100);
     check(last_status().servo[0] > j0, "jog: moves once the buttons were seen released");
+    /* The window is around HOME: more sessions do not add up. */
+    jog(3000);
+    check(last_status().servo[0] == HOME[0] + JOG_SPAN[0], "jog window: at its edge, 50 degrees from the rest pose");
+    send("H\n");
+    run(10);
+    fake_pin[38] = HIGH;
+    jog(50);
+    fake_pin[38] = LOW;
+    jog(3000);
+    check(last_status().servo[0] == HOME[0] + JOG_SPAN[0], "jog window: a second session does not go further");
+    /* An arm outside the window (set by the host, inside the limits) may only come back. */
+    send("H\n");
+    fake_adc[JOY_PIN[0]] = 2048;
+    fake_pin[38] = HIGH;
+    follow(400, seq, 1500, 900, 900, 900);
+    send("H\n");
+    run(10);
+    jog(50);
+    fake_adc[JOY_PIN[0]] = 4095;
+    fake_pin[38] = LOW;
+    jog(300);
+    check(last_status().servo[0] == 1500, "jog window: outside it, a push outwards moves nothing");
+    fake_adc[JOY_PIN[0]] = 0;
+    jog(8000);
+    check(last_status().servo[0] == HOME[0] - JOG_SPAN[0], "jog window: and a push back comes in, and on to the other edge");
     send("H\n");
     fake_adc[JOY_PIN[0]] = 2048;
     fake_pin[38] = HIGH;

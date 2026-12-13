@@ -8,6 +8,7 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 import types
@@ -138,18 +139,56 @@ def test_calib_order():
           "a wrong word at the confirmation asks again")
 
 
-def test_shoulder_span():
-    # From the rest pose (upper arm up, forearm level) the shoulder may lean 50 degrees forward.
-    # The jaws are then at base_h + l1 sin 40 - l2 sin 50 over the table, with the sample lengths.
-    check(armlink.CAL_SPAN[1] == 500, "shoulder span is 50 degrees")
-    base_h, l1, l2 = 55, 110, 120
-    z = base_h + l1 * math.sin(math.radians(40)) + l2 * math.sin(math.radians(40 - 90))
-    check(z > 30, "with the sample lengths the jaws stay %.0f mm over the table at 50 degrees" % z)
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def jaw_height(servo_shoulder, servo_elbow, links=(55, 110, 120)):
+    """z of the jaws for servo angles (degrees), with the sample arm.conf: Q90 45 and -142,
+    the shoulder inverted (INVERT=2)."""
+    q1 = math.radians(45 - (servo_shoulder - 90))
+    q2 = math.radians(-142 + (servo_elbow - 90))
+    return links[0] + links[1] * math.sin(q1) + links[2] * math.sin(q1 + q2)
+
+
+def corners(lo, hi, home=(450, 1420)):
+    """Lowest jaw height over the four corners of the window of the shoulder and the elbow."""
+    sh = [(home[0] - lo[0]) / 10, (home[0] + hi[0]) / 10]
+    el = [(home[1] - lo[1]) / 10, (home[1] + hi[1]) / 10]
+    return min((jaw_height(s, e), s, e) for s in sh for e in el)
+
+
+def test_windows():
+    # The window is around the rest pose of the board, not around where the arm is now.
+    text = (ROOT / "firmware/surgbot_arm/surgbot_arm.ino").read_text()
+    span = [int(v) for v in re.search(r"JOG_SPAN\[SBP_NSERVO\] = \{([^}]*)\}", text).group(1).split(",")]
+    z, s, e = corners((span[1], span[2]), (span[1], span[2]))
+    print("      jog window, lowest corner: shoulder servo %.0f, elbow servo %.0f: jaws %.1f mm" % (s, e, z))
+    check(z >= 30, "the jaws stay over the table at the worst corner of the jog window")
+    z, s, e = corners((armlink.CAL_LO[1], armlink.CAL_LO[2]), (armlink.CAL_HI[1], armlink.CAL_HI[2]))
+    print("      calib window, lowest corner: shoulder servo %.0f, elbow servo %.0f: jaws %.1f mm" % (s, e, z))
+    check(z >= 10, "the jaws stay over the table at the worst corner of calib's window")
+    check(armlink.CAL_HI[1] >= 500, "the shoulder may lean 50 degrees forward")
+    with patch.object(armlink, "getkey", lambda t=0: None), patch("time.sleep"):
+        board = FakeBoard("x")
+        board.status = status(0x20, servo=(900, 450, 1420, 900))
+        d = armlink.Driver(board)
+        check(d.hi[1] == 450 + 500 and d.lo[1] == 0, "from the rest pose the window is around the rest pose")
+        # A second run starts where the first one ended, 40 degrees forward: the window stays put.
+        board.status = status(0x20, servo=(900, 850, 1420, 900))
+        d = armlink.Driver(board)
+        check(d.hi[1] == 950 and d.t[1] == 850, "a run that starts away from the rest pose does not move the window")
+        # Outside the window already: it may only go back, not further.
+        board.status = status(0x20, servo=(900, 1000, 1000, 900))
+        d = armlink.Driver(board)
+        check(d.hi[1] == 1000 and d.lo[1] == 0, "outside the window on top: no further out, back is free")
+        check(d.lo[2] == 1000 and d.hi[2] == 1800, "outside the window below: the same")
+        d.goal[1] = max(d.lo[1], min(d.hi[1], 1100))
+        check(d.goal[1] == 1000, "so a goal further out is cut at where the arm stands")
 
 
 if __name__ == "__main__":
     test_jog()
     test_getkey_windows()
     test_calib_order()
-    test_shoulder_span()
+    test_windows()
     print("armlink test passed")
