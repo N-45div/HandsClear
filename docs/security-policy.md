@@ -88,7 +88,15 @@ from the type and not from the probe or from a file permission.
   and that "hand" puts an unknown person on the list (`qnx/common/roster.c`).
 - Who may sign out, the codes, and that "unknown" leaves only by an override from
   root on this machine (`qnx/cell/cell.c`). Codes travel over the local network
-  as plain text.
+  as plain text. A sign-out names the visit it ends (its ID), so a late or repeated
+  one cannot end a newer visit of the same name.
+- The two copies of the record: the first is written and synced, then the second.
+  Two copies that differ mean everybody on either; one that cannot be read means
+  the names of the other, and "unknown".
+- The start number: a press of START counts only with the number the driver shows
+  for its present state, once.
+- A hand counts as a person after about a quarter of a second of reports (300 ms,
+  less what the two thinnings of the reports may cut off); a glimpse does not.
 - The safety monitor: heartbeat, deadline count, hold and restart of armctl.
 - The priorities the programs choose for themselves (see the next section).
 
@@ -104,10 +112,17 @@ network the AI's computer is on.
 ## Not covered
 
 - **A disk that fails.** When a sign-in cannot be written down, the person is
-  on the list and the arm is held, but the answer is an error, and a restarted
-  keeper counts "unknown" as inside. If the disk has turned read-only, the old
-  record cannot be removed, so after a restart the list is the last one that
-  was written. Only the answer "is inside" without an error is a promise.
+  on the list and the arm is held, but the answer is an error. The keeper removes
+  the first copy of the record and keeps the second, so a restarted keeper reads
+  the names written before, and "unknown". If the disk has turned read-only, the
+  first copy cannot be removed, and after a restart the list is the last one that
+  was written. Only the answer "is inside" without an error is a promise. A
+  sign-out counts once the second copy has its new name; if the last sync of the
+  directory is lost after that, the person is back on the list, which is the safe side.
+- **The camera's clock and lies.** The camera program cannot tell how old a picture
+  is. Reports whose stamps run backwards, which only a lying camera AI sends, can
+  push a hand report out of the queue in `vision`. Neither can sign anybody out or
+  start the arm.
 - **What the history cannot do.** It can miss events: if more than 64 happen between
   two looks (about 20 a second), or a program dies in the instant before the diary
   looked. When it knows, it writes "some events were missed". A source that restarts

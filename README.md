@@ -36,8 +36,8 @@ page has a test.
 
 | | Who decides | What it can do |
 |---|---|---|
-| **The list** | Each worker, with a phone and their own code | Any name holds the arm. The list is on disk before the phone says "signed in". |
-| **The camera AI** | A hand detector | It can only say no. A hand, a covered camera, a frozen picture or silence holds the arm. A hand with nobody signed in puts "unknown" on the list, and that stays when the hand is gone. |
+| **The list** | Each worker, with a phone and their own code | Any name holds the arm. The list is on disk, in two copies, before the phone says "signed in". |
+| **The camera AI** | A hand detector | It can only say no. A hand, a covered camera, a frozen picture or silence holds the arm. A hand in view for about a quarter of a second, with nobody signed in, puts "unknown" on the list, and that stays when the hand is gone. A glimpse does not. |
 | **The start button** | A person | Needed after every stop, whatever the reason was. |
 
 The arm needs all three. None of them can start it alone. When the system
@@ -47,6 +47,11 @@ program and a lost connection all hold the arm.
 An "unknown" comes off only at the controller itself, after somebody went and
 looked. No phone and no screen can do it.
 
+Each press of START carries a number that works once, for the state the arm is in
+at that moment, so a late or repeated press is refused. Each sign-in is a visit
+with its own ID, and a sign-out ends only that visit. If the two copies of the list
+ever differ, everybody on either one counts as inside.
+
 **The job does not matter to the lock.** It sits in the arm's driver, underneath
 the program that decides the movements. Here that program moves blocks from one
 place to another. Give this arm another job and the lock stays as it is: the job
@@ -55,7 +60,8 @@ has no way to open it.
 ## Try it
 
 You need QNX SDP 8.0 and a Linux machine or WSL2 with QEMU. No hardware: the arm
-is simulated.
+is simulated. What to install first (QEMU, Python 3 and the rest) is in
+[docs/build.md](docs/build.md#what-you-need).
 
 ```sh
 sudo host/scripts/net-setup.sh      # network for the target (again after a WSL restart)
@@ -141,7 +147,7 @@ one more behind, "wait for start", that only a person can clear.
 | **Resource managers** | The arm and the list are devices. `cat /dev/cell` shows who is signed in, `cat /dev/surgarm` why the arm is held. |
 | **Connections that end with their program** | The kernel tells the driver when a program dies. The right to move the arm and the word "the cell is clear" belong to an open connection, so a crash takes them back. Nobody has to notice. |
 | **A word that runs out** | A program that hangs does not close its connection. So "clear" is good only for a moment and must be said again. Silence holds the arm. |
-| **Security policy** | On the [secure image](docs/security-policy.md) each program has its own type and user, enforced by the kernel. The camera AI cannot open the list or the arm, not even running as root. |
+| **Security policy** | On the [secure image](docs/security-policy.md) each program has its own type and user, enforced by the kernel. The camera AI's type cannot open the arm, not even running as root, and its user cannot open the list. |
 | **SLM** | Starts everything in order and restarts what dies. What comes back reads the list from disk and is held until a person presses start. |
 | **Priorities and pulses** | The safety monitor runs above the controller, the controller above everything else, the AI's program far below. A missing heartbeat pulse is a fault. |
 | **Message passing with priority inheritance** | The driver works at the priority of the program it is serving. |
@@ -160,7 +166,8 @@ one more behind, "wait for start", that only a person can clear.
 
 - **People and camera:** `surgbot-cell-test.sh` on the target. Programs killed
   and hung, a damaged record, a disk that refuses, wrong codes, camera reports
-  late, old and contradicting.
+  late and old. Contradicting and out-of-order camera reports, and a disk that fails
+  at every single step of a save, are tested on the laptop (`make -C qnx check`).
 - **The diary:** `surgbot-diary-test.sh` on the target, with its own files. Two
   refusals are two entries, a sign-in and a sign-out in the same breath are both
   there, the diary killed and back loses nothing and doubles nothing, a burst bigger
@@ -181,11 +188,19 @@ one more behind, "wait for start", that only a person can clear.
 - The camera AI is an off-the-shelf hand model on the laptop. It can miss a hand,
   above all in a glove or behind something. A wrong "clear" leaves the cell as it
   would be with no camera at all.
+- The camera program cannot tell how old a picture is. A camera driver that hands
+  out old pictures at normal speed is not noticed. A camera AI that sends nonsense
+  can make the list miss a hand, but it can do no more than one that says "clear"
+  all the time.
+- Losing the cell screen or the network does not stop a running arm. The phones
+  then say that the cell does not answer, and a sign-in does not go through.
 - The stop holds the motors where they are. It does not cut their power.
 - The arm has no position sensors. The controller knows only what it told the
   servos. A servo that stalls or slips is not noticed.
 - Codes travel over the local network in plain text. Whoever has root on the
-  controller can clear the list.
+  controller can clear the list. On the secure image the camera AI's user cannot
+  open the list, and its type cannot open the arm (see the
+  [security page](docs/security-policy.md)).
 - The lock was built for this one arm. Another arm needs its own driver.
 - QNX has a certified sibling, QNX OS for Safety. This does not run on it.
 
