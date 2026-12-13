@@ -109,6 +109,10 @@ def suggest(links, limits, q90, invert, pick=None):
     return best, blocked
 
 
+REST_GRIP = 90      # the servo angle of the jaws at the rest pose (sbproto.h HOME)
+REST_SPARE = 2     # degrees the rest angle must stay inside the marked range
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("calib")
@@ -142,8 +146,18 @@ def main():
     print("SB_LINKS=%s" % f(links))
     print("INVERT=%d" % invert)
     print("Q90=%s" % f(q90))
-    print("GRIP=%s" % f([cal["gripper"]["open"] / 10, cal["gripper"]["closed"] / 10]))
+    grip = [cal["gripper"]["open"] / 10, cal["gripper"]["closed"] / 10]
+    grip_ok = min(grip) + REST_SPARE <= REST_GRIP <= max(grip) - REST_SPARE
+    if grip_ok:
+        print("GRIP=%s" % f(grip))
+    else:
+        print("No GRIP line: the jaws are parked at %d degrees (half open), and that is not inside your" % REST_GRIP)
+        print("marked %.0f to %.0f with %d degrees to spare. The board would drive the jaws out of their" %
+              (min(grip), max(grip), REST_SPARE))
+        print("range at every park. Use a narrower block so that the gap of the closed jaws is wider,")
+        print("or fit the gripper horn again with the jaws half open at rest, then run calib again.")
     print("SB_LIMITS=%s" % f(limits))
+    rc = 0 if grip_ok else 1
 
     best, blocked = suggest(links, limits, q90, invert, a.pick)
     print()
@@ -162,7 +176,7 @@ def main():
     print("PICK must be the height of the middle between the jaws when they hold YOUR block, above")
     print("the table. Measure it, then run this again with --pick MM. Measure the two places on the")
     print("table too: POINTS is only where the arm can reach, not where your blocks are.")
-    return 0
+    return rc
 
 
 if __name__ == "__main__":
