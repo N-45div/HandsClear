@@ -84,6 +84,7 @@ enum { SB_CAM_SILENT = 0, SB_CAM_CLEAR, SB_CAM_HAND, SB_CAM_BLIND };
 #define SB_CAM_VETO_MS   400   /* no "clear" is believed this soon after a veto */
 #define SB_CAM_GONE_MS   500   /* ... unless it was out of view for this long between */
 #define SB_CAM_HAND_STEP 25    /* a hand stamp this close to a kept one is not kept */
+#define SB_CAM_RELAY_STEP 20   /* vision's queue may thin this much off the start of a hand (common/relay.h) */
 /* Enough kept stamps to cover SB_CAM_HAND_MS + SB_CAM_GONE_MS, at any rate. */
 #define SB_CAM_RING      ((SB_CAM_HAND_MS + SB_CAM_GONE_MS) / SB_CAM_HAND_STEP + 1)
 
@@ -105,7 +106,7 @@ typedef struct {
 int  sb_cam_report(sb_cam_t *c, const char *line, uint64_t now_ms);
 /* What to believe now: SB_CAM_SILENT unless the last report is fresh. */
 int  sb_cam_now(const sb_cam_t *c, uint64_t now_ms);
-/* 1 once hand stamps cover SB_CAM_HAND_MS - SB_CAM_HAND_STEP (each within SB_CAM_GONE_MS of the
+/* 1 once hand stamps cover SB_CAM_HAND_MS - SB_CAM_HAND_STEP - SB_CAM_RELAY_STEP (each within SB_CAM_GONE_MS of the
  * next, whatever else arrived between or in which order) and the arm is held
  * by the camera. Single pictures in which the detector missed the hand do not
  * start the count again. */

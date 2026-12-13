@@ -663,10 +663,19 @@ static void camera_ring(void)
     sb_cam_t t3 = { 0 };
     CHECK(sb_cam_report(&t3, "hand 1016", 1320) == 0 && sb_cam_report(&t3, "hand 1000", 1320) == 0);
     CHECK(sb_cam_report(&t3, "hand 1300", 1320) == 0 && sb_cam_person(&t3, 1320));
-    /* ...and 270 ms is still not. */
+    /* ...and so are 255 ms (what is left of 300 after both thinnings), but 250 ms are not. */
     sb_cam_t t4 = { 0 };
-    CHECK(sb_cam_report(&t4, "hand 1000", 1280) == 0 && sb_cam_report(&t4, "hand 1270", 1280) == 0);
-    CHECK(!sb_cam_person(&t4, 1280));
+    CHECK(sb_cam_report(&t4, "hand 1000", 1280) == 0 && sb_cam_report(&t4, "hand 1255", 1280) == 0);
+    CHECK(sb_cam_person(&t4, 1280));
+    sb_cam_t t5 = { 0 };
+    CHECK(sb_cam_report(&t5, "hand 1000", 1280) == 0 && sb_cam_report(&t5, "hand 1250", 1280) == 0);
+    CHECK(!sb_cam_person(&t5, 1280));
+
+    /* The reviewer's case through both: hand 1000, 1015, 1020, 1030, 1300 wait in vision's queue
+     * until 1818, then a clear. 1000 and 1015 are too old by then; what is left counts. */
+    sb_cam_t t6 = { 0 };
+    CHECK(sb_cam_report(&t6, "hand 1030", 1818) == 0 && sb_cam_report(&t6, "hand 1300", 1818) == 0);
+    CHECK(sb_cam_person(&t6, 1818));
 
     /* A hand in view for 944 ms, one report every 16 ms (the ring held 16
      * stamps, 240 ms, and never saw it), and at every rate down to one per ms. */

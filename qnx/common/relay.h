@@ -19,8 +19,10 @@
 
 #include <stddef.h>
 
+#include "roster.h"
+
 #define SB_RELAY_WAIT    192       /* two words, each at most two per 20 ms: 0.96 s, more than SB_CAM_FRESH_MS */
-#define SB_RELAY_STEP_MS 20        /* less than SB_CAM_HAND_STEP: the keeper allows that much at each end */
+#define SB_RELAY_STEP_MS SB_CAM_RELAY_STEP   /* the keeper allows this much more on a hand's length */
 
 typedef struct {
     int    (*open)(void *ctx);                                   /* a handle, or -1 */
