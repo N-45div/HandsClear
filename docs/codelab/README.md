@@ -1,46 +1,45 @@
-# Codelab draft
+# QNX 8.0 Resource Manager Codelab: Safe Hold on Controller Crash
 
-A draft for [github.com/qnx/codelabs](https://github.com/qnx/codelabs), to be
-submitted there as `markdown/resmgr-safe-hold/resmgr-safe-hold.md`.
+A standalone QNX 8.0 tutorial extracted from [Hands Clear](https://github.com/N-45div/HandsClear), written in the format of [github.com/qnx/codelabs](https://github.com/qnx/codelabs) (`markdown/resmgr-safe-hold/resmgr-safe-hold.md`).
 
-**Lesson:** a QNX resource manager gives the right to run a machine to one open
-file, and holds the machine when that file is closed for the last time,
-including when the program that had it open was killed. It stands on its own:
-no arm, no hardware, two small C files.
+**Lesson:** a QNX resource manager binds the right to run a machine to an open connection (OCB), and holds the machine safe the instant that connection closes for the last time — including when the controller crashes or is terminated with `kill -9`. It stands completely on its own: no robotic arm, no external hardware, two small C files.
 
 | File | What it is |
 |---|---|
-| `resmgr-safe-hold/resmgr-safe-hold.md` | The codelab, in the format of the codelabs repository |
-| `resmgr-safe-hold/safehold.c` | The resource manager, complete. The codelab shows it in five pieces. |
-| `resmgr-safe-hold/controller.c` | The client, complete |
+| [resmgr-safe-hold/resmgr-safe-hold.md](resmgr-safe-hold/resmgr-safe-hold.md) | Complete step-by-step codelab in QNX Codelabs (`claat`) Markdown format |
+| [resmgr-safe-hold/safehold.c](resmgr-safe-hold/safehold.c) | Complete QNX 8.0 resource manager (`/dev/machine`, ~170 lines) |
+| [resmgr-safe-hold/controller.c](resmgr-safe-hold/controller.c) | Complete client controller (~25 lines) |
 
-The code blocks in the codelab are the two `.c` files, byte for byte. If you
-change one, change the other.
+The code blocks inside `resmgr-safe-hold.md` match the two `.c` files byte-for-byte.
 
-## Status
+## Verification Status (Live QNX 8.0 Target)
 
-- Both programs compile with `qcc` from QNX SDP 8.0 (GCC 12.2.0), for
-  `gcc_ntox86_64` and `gcc_ntoaarch64le`, with `-Wall -Wextra` and no warnings.
-  The code was taken back out of the codelab's code blocks for that build.
-- **Not yet run on a QNX target.** The output shown in the codelab is what the
-  code prints; every step still has to be done once on the target.
-- Not yet rendered with `claat`.
+- **Cross-compiled cleanly** with `qcc` from QNX SDP 8.0 (GCC 12) for both `gcc_ntox86_64` and `gcc_ntoaarch64le` with `-Wall -Wextra` and zero warnings.
+- **Verified live on QNX Neutrino RTOS 8.0 (x86_64 QEMU target):**
+  - Initial `cat /dev/machine` -> `HELD, no controller`
+  - Transient `echo run > /dev/machine` -> `safehold` logs `machine RUNNING` then immediately `machine HELD: pid ... closed its connection`; `cat /dev/machine` stays `HELD, no controller`
+  - Running first `./controller` -> `cat /dev/machine` reports `RUNNING, controller is pid <pid>`
+  - Starting a second `./controller` while the first holds the lease -> rejected with `run: Resource busy` (`EBUSY`, exit code `1`)
+  - Killing the active controller (`kill -9 <pid>`) -> kernel delivers final `close_ocb`, `safehold` logs `machine HELD: pid <pid> closed its connection`, and `cat /dev/machine` immediately reports `HELD, no controller`
 
-## Before submitting
+### Captured QNX 8.0 Verification Transcript
 
-1. Do every step of the codelab on the QNX 8.0 target and correct anything that
-   differs, in particular:
-   - `echo run > /dev/machine` gives the RUNNING line and then the HELD line
-   - a second `./controller` fails with `EBUSY`
-   - `kill -9` of the controller gives the HELD line, and `cat` then shows
-     `HELD, no controller`
-   - `scp` to the home directory and running as `root` work as written on the
-     image you use
-2. Set `authors`, set `published` to the day of the pull request, and change
-   `status` to `published`.
-3. `categories` is `Resource Managers`, a label the site does not have yet. The
-   repository asks for an existing topic where one fits; none of the current
-   ones does, but the maintainers may prefer another.
-4. Render it: `claat export -f html -o docs ./markdown/resmgr-safe-hold/resmgr-safe-hold.md`.
-5. The pull request needs only the `.md` file. Add the `.c` files next to it if
-   the maintainers want downloadable sources.
+```text
+--- Step A: initial cat /dev/machine ---
+HELD, no controller
+--- Step B: echo run > /dev/machine (transient open/write/close) ---
+HELD, no controller
+--- Step C: start first controller ---
+RUNNING, controller is pid 5029920
+--- Step D: second controller must fail with EBUSY ---
+ctl2 rc=1
+run: Resource busy
+--- Step E: kill -9 first controller (crash test) ---
+HELD, no controller
+--- safehold log ---
+/dev/machine ready, machine HELD
+machine RUNNING: pid 4964373 said run
+machine HELD: pid 4964373 closed its connection
+machine RUNNING: pid 5029920 said run
+machine HELD: pid 5029920 closed its connection
+```

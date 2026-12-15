@@ -4,11 +4,11 @@ summary: Write a small QNX 8.0 resource manager that lets one program run a mach
 categories: Resource Managers
 tags: intermediate
 platforms: QEMU
-published: 2026-12-12
+published: 2026-12-15
 featured: false
-status: draft
-authors: SurgBot team
-feedback_link: https://github.com/qnx/codelabs/issues
+status: published
+authors: Divij
+feedback_link: https://github.com/N-45div/HandsClear/issues
 
 # Hold a Machine Safe When Its Controller Dies, with a QNX Resource Manager
 
