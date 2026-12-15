@@ -104,8 +104,9 @@ allow vision_t self:ability { nonroot channel_connect:io_sock_t,cell_t network/j
 
 # --- AI -------------------------------------------------------------------
 # Nothing but the common rules and locking its memory: no arm driver, no
-# safety monitor, no network, no spawn. The shared memory /surgbot-v4 is a POSIX
-# object: access to it is by user and group (owner 201, group 203), not by type.
+# safety monitor, no network, no spawn. Shared memory is split by POSIX owner
+# and group: /surgbot-v5 is 201:203 mode 640 (aiload only reads cmd_ai_threads),
+# and /surgbot-ai is 203:201 mode 640 (aiload writes its counters, telemetry reads).
 allow aiload_t self:ability { nonroot mem_lock };
 
 # --- SLM starts, watches and stops the stack ------------------------------

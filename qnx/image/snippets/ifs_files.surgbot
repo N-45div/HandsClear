@@ -19,15 +19,25 @@
 # Typed at the controller to take "unknown" off the list (qnx/scripts/surgbot-supervisor.sh).
 [perms=555] supervisor=local/surgbot/supervisor
 
-# Run once by SLM before the stack: create the shared memory object with a
-# fixed owner and mode, so that it does not depend on which process is first.
-# Owner 201 is the control user, group 203 the AI group; nobody else gets in.
+# Run once by SLM before the stack: create the shared memory objects with fixed
+# owners and modes, so that they do not depend on which process is first.
+#   /surgbot-v5   201:203 640  control writes, aiload only reads cmd_ai_threads
+#   /surgbot-ai   203:201 640  aiload writes its counters, telemetry only reads
+#   /surgbot-sim  200:200 600  devarm's simulated plant, private to devarm
 # The record of who is inside has a directory that only the cell keeper can use.
 [perms=555] surgbot-shm.sh = {
 #!/bin/sh
-[ -e /dev/shmem/surgbot-v4 ] || : > /dev/shmem/surgbot-v4
-/system/bin/chown 201:203 /dev/shmem/surgbot-v4
-chmod 660 /dev/shmem/surgbot-v4
+set -e
+umask 077
+[ -e /dev/shmem/surgbot-v5 ] || : > /dev/shmem/surgbot-v5
+/system/bin/chown 201:203 /dev/shmem/surgbot-v5
+chmod 640 /dev/shmem/surgbot-v5
+[ -e /dev/shmem/surgbot-ai ] || : > /dev/shmem/surgbot-ai
+/system/bin/chown 203:201 /dev/shmem/surgbot-ai
+chmod 640 /dev/shmem/surgbot-ai
+[ -e /dev/shmem/surgbot-sim ] || : > /dev/shmem/surgbot-sim
+/system/bin/chown 200:200 /dev/shmem/surgbot-sim
+chmod 600 /dev/shmem/surgbot-sim
 mkdir -p /data/cell
 /system/bin/chown 204:204 /data/cell
 chmod 700 /data/cell

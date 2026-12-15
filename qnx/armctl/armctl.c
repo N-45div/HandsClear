@@ -457,6 +457,7 @@ int main(int argc, char **argv)
     uint32_t nogo_active = 0;
     int was_held = 1;
     int cur_unsafe = 0;
+    int cur_prio = prio;
     int filter_on = shm->cmd_filter_on;
     int scale_pct = shm->cmd_scale_pct > 0 ? shm->cmd_scale_pct : 20;
     uint32_t reset_seen = shm->cmd_reset_seq;
@@ -625,6 +626,7 @@ commanded:
         w_n++;
 
         sb_seq_write_begin(&shm->ctl_seq);
+        shm->ctl_prio = cur_prio;
         shm->cycles = cycles;
         shm->misses = misses;
         shm->lat_last_us = lat_us;
@@ -681,7 +683,7 @@ commanded:
             sb_set_prio(unsafe ? SCHED_RR : SCHED_FIFO, p);
             sb_log_rt(unsafe ? SLOG2_WARNING : SLOG2_INFO, "now at priority %d (%s)", p,
                    unsafe ? "demo: same as the AI load, round-robin" : "normal, FIFO");
-            shm->ctl_prio = p;
+            cur_prio = p;
             cur_unsafe = unsafe;
         }
         int f = shm->cmd_filter_on ? 1 : 0;

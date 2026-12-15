@@ -93,7 +93,7 @@ static struct {
      * new whenever they change and after every stop (see start_refresh). */
     uint32_t    start_no, start_seen, stop_seq, start_stops, start_ctr;
     uint32_t    ctl_gen, start_ctl;   /* counts controller connections and disconnections */
-    sb_shm_t   *sim;
+    sb_sim_shm_t *sim;
     uint32_t    rng;
     float       tremor_mm;   /* synthetic tremor added to the hand (-T) */
     sb_lease_t  lease;       /* which client connection holds which right */
@@ -1278,7 +1278,7 @@ int main(int argc, char **argv)
         }
     } else {
         g.backend = SB_BACKEND_SIM;
-        g.sim = sb_shm_open();
+        g.sim = sb_sim_shm_open();
         if (!g.sim) {
             return 1;
         }

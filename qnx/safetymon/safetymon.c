@@ -105,13 +105,6 @@ static int mw_update(uint32_t idx)
     return mw_filled >= SB_MISS_WIN ? (int)(SB_MISS_WIN - mw_ok) : -1;
 }
 
-static void publish(void)
-{
-    sb_seq_write_begin(&shm->safe_seq);
-    shm->safe_state = state;
-    sb_seq_write_end(&shm->safe_seq);
-}
-
 static int arm_ctl(int dcmd, uint32_t *mask)
 {
     if (arm_fd == -1) {
@@ -205,12 +198,13 @@ static void on_heartbeat(uint64_t now, uint32_t idx)
         request_hold();
         return;
     }
-    if (state == SB_SAFE_HOLDING) {
-        shm->last_recover_ms = (float)(now - fault_ns) / 1e6f;
-    }
+    float rec = state == SB_SAFE_HOLDING ? (float)(now - fault_ns) / 1e6f : shm->last_recover_ms;
     sb_log_rt(SLOG2_INFO, "controller healthy, SAFETY released");
     state = SB_SAFE_RUNNING;
-    publish();
+    sb_seq_write_begin(&shm->safe_seq);
+    shm->last_recover_ms = rec;
+    shm->safe_state = state;
+    sb_seq_write_end(&shm->safe_seq);
 }
 
 static pid_t spawn_ctl(char **argv)
@@ -305,7 +299,11 @@ int main(int argc, char **argv)
                 fault("controller spawn failed", now);
                 retry_at = now + HUNG_NS;
             } else {
-                if (spawned) shm->restarts++;
+                if (spawned) {
+                    sb_seq_write_begin(&shm->safe_seq);
+                    shm->restarts++;
+                    sb_seq_write_end(&shm->safe_seq);
+                }
                 spawned = sb_now_ns();
             }
         }
@@ -378,8 +376,10 @@ int main(int argc, char **argv)
         uint32_t rs = shm->cmd_reset_seq;
         if (rs != reset_seen) {
             reset_seen = rs;
+            sb_seq_write_begin(&shm->safe_seq);
             shm->hb_gap_max_us = 0.0f;
             shm->miss_win_worst = 0;
+            sb_seq_write_end(&shm->safe_seq);
         }
     }
 }

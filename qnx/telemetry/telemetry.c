@@ -36,6 +36,7 @@
 #include "kin.h"
 
 static sb_shm_t *shm;
+static const sb_ai_shm_t *ai_shm;
 static int arm_fd = -1;
 static uint64_t hang_until_ns;
 static pid_t hang_pid;
@@ -532,7 +533,7 @@ int main(int argc, char **argv)
 
     sb_geom_t geom;
     if (sb_geom_load(&geom)) return 1;
-    static sb_shm_t snap;
+    static sb_shm_t snap, safe_snap, tmp_snap;
     uint64_t last_win = 0;
     int first = 1;
     const uint64_t period = 1000000000ull / (uint64_t)rate;
@@ -565,11 +566,30 @@ int main(int argc, char **argv)
             if (s1 & 1u) {
                 continue;
             }
-            memcpy(&snap, shm, sizeof(snap));
+            memcpy(&tmp_snap, shm, sizeof(tmp_snap));
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
             if (__atomic_load_n(&shm->ctl_seq, __ATOMIC_RELAXED) == s1) {
+                snap = tmp_snap;
                 break;
             }
+        }
+
+        /* ---- consistent snapshot of the safety monitor section ---- */
+        for (int tries = 0; tries < 20; tries++) {
+            uint32_t s1 = __atomic_load_n(&shm->safe_seq, __ATOMIC_ACQUIRE);
+            if (s1 & 1u) {
+                continue;
+            }
+            memcpy(&tmp_snap, shm, sizeof(tmp_snap));
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&shm->safe_seq, __ATOMIC_RELAXED) == s1) {
+                safe_snap = tmp_snap;
+                break;
+            }
+        }
+
+        if (ai_shm == NULL) {
+            ai_shm = sb_ai_shm_open(0);
         }
 
         if (up) {
@@ -641,13 +661,15 @@ int main(int argc, char **argv)
         put("],\"safe\":{\"pid\":%d,\"state\":%u,\"hb\":%llu,\"gap\":[%.1f,%.1f],"
             "\"faults\":%u,\"restarts\":%u,\"det\":%.3f,\"rec\":%.1f,\"why\":\"%s\","
             "\"mw\":[%u,%u,%u,%u],\"wd\":%u},",
-            shm->safe_pid, shm->safe_state, (unsigned long long)shm->heartbeats,
-            shm->hb_gap_last_us, shm->hb_gap_max_us, shm->faults, shm->restarts,
-            shm->last_detect_ms, shm->last_recover_ms, shm->last_fault,
-            shm->miss_win_missed, shm->miss_win_limit, SB_MISS_WIN, shm->miss_win_worst,
-            shm->window_us);
+            safe_snap.safe_pid, safe_snap.safe_state, (unsigned long long)safe_snap.heartbeats,
+            safe_snap.hb_gap_last_us, safe_snap.hb_gap_max_us, safe_snap.faults, safe_snap.restarts,
+            safe_snap.last_detect_ms, safe_snap.last_recover_ms, safe_snap.last_fault,
+            safe_snap.miss_win_missed, safe_snap.miss_win_limit, SB_MISS_WIN, safe_snap.miss_win_worst,
+            safe_snap.window_us);
+        uint32_t ai_thr = ai_shm ? __atomic_load_n(&ai_shm->ai_threads, __ATOMIC_RELAXED) : 0;
+        uint64_t ai_inf = ai_shm ? __atomic_load_n(&ai_shm->ai_inferences, __ATOMIC_RELAXED) : 0;
         put("\"ai\":{\"thr\":%u,\"req\":%d,\"inf\":%llu},",
-            shm->ai_threads, shm->cmd_ai_threads, (unsigned long long)shm->ai_inferences);
+            ai_thr, shm->cmd_ai_threads, (unsigned long long)ai_inf);
         put("\"cmd\":{\"unsafe\":%d,\"hang\":%d}}", shm->cmd_unsafe_prio, hang_pid ? 1 : 0);
 
         if (pos < sizeof(out)) {

@@ -27,7 +27,8 @@
 #define POOL  (IMG / 2)
 #define NOUT  10
 
-static sb_shm_t *shm;
+static const sb_shm_t *shm;
+static sb_ai_shm_t *ai_shm;
 static float conv_w[NF][3][3];
 static float fc_w[NOUT][NF * POOL * POOL];
 
@@ -107,7 +108,7 @@ static void *worker_main(void *arg)
         if (w->idx < shm->cmd_ai_threads) {
             make_frame(w, frame_no++);
             sink += infer(w);
-            __atomic_add_fetch(&shm->ai_inferences, 1, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&ai_shm->ai_inferences, 1, __ATOMIC_RELAXED);
         } else {
             usleep(20000);
         }
@@ -120,8 +121,9 @@ int main(void)
     sb_log_init("aiload");
     sb_thread_name("ai-main");
 
-    shm = sb_shm_open();
-    if (shm == NULL) {
+    shm = sb_shm_open_ro();
+    ai_shm = sb_ai_shm_open(1);
+    if (shm == NULL || ai_shm == NULL) {
         return 1;
     }
     /* Fault in and lock all worker buffers now, so switching the AI on later
@@ -157,9 +159,10 @@ int main(void)
     uint32_t active = 0;
     for (;;) {
         int n = shm->cmd_ai_threads;
-        shm->ai_threads = (uint32_t)(n < 0 ? 0 : (n > MAX_WORKERS ? MAX_WORKERS : n));
-        if (shm->ai_threads != active) {
-            active = shm->ai_threads;
+        uint32_t want = (uint32_t)(n < 0 ? 0 : (n > MAX_WORKERS ? MAX_WORKERS : n));
+        __atomic_store_n(&ai_shm->ai_threads, want, __ATOMIC_RELAXED);
+        if (want != active) {
+            active = want;
             sb_log(SLOG2_INFO, "%u of %d workers running", active, MAX_WORKERS);
         }
         usleep(100000);

@@ -23,7 +23,7 @@ for p in safetymon armctl telemetry vision aiload devarm cell diary vcpu_spin; d
         i=$((i + 1))
     done
 done
-rm -f /dev/shmem/surgbot-v4
+rm -f /dev/shmem/surgbot-v5 /dev/shmem/surgbot-v4 /dev/shmem/surgbot-ai /dev/shmem/surgbot-sim
 # A stopped stack is a restart for the diary: what came before is "before the restart".
 if [ "$diary_left" = 0 ]; then
     rm -f /dev/shmem/surgbot-diary-boot

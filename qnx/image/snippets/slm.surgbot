@@ -19,6 +19,7 @@
   <!-- The arm driver. Simulated arm: no serial port. -->
   <SLM:component name="surgbot-devarm">
     <SLM:depend state="stateless">slog2</SLM:depend>
+    <SLM:depend>surgbot-shm</SLM:depend>
     <SLM:command>/proc/boot/devarm</SLM:command>
     <SLM:waitfor wait="pathname">/dev/surgarm</SLM:waitfor>
     <SLM:type>devarm_t</SLM:type><SLM:user>200:200</SLM:user>

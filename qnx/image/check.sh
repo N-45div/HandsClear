@@ -21,7 +21,9 @@
 P=/proc/boot/sbprobe
 ARM=/dev/surgarm
 NAME=surgbot_safety
-SHM=/surgbot-v4
+SHM=/surgbot-v5
+AI_SHM=/surgbot-ai
+SIM_SHM=/surgbot-sim
 DOOR=/dev/cell
 CAM=/dev/cell-camera
 KEEP=/dev/surgarm-cell
@@ -101,7 +103,11 @@ granted armctl_t    "armctl_t opens $ARM for writing"             open-w $ARM
 granted telemetry_t "telemetry_t opens $ARM for writing"          open-w $ARM
 granted telemetry_t "telemetry_t opens $ARM for reading"          open-r $ARM
 granted devarm_t    "devarm_t attaches $ARM (behind the real driver)" attach $ARM
-granted aiload_t    "aiload_t opens the shared memory $SHM"       shm    $SHM
+granted armctl_t:201 "armctl writes the control shared memory $SHM" shm    $SHM
+granted aiload_t:203 "aiload reads the control shared memory $SHM"  shm-r  $SHM
+granted aiload_t:203 "aiload writes its own shared memory $AI_SHM"  shm    $AI_SHM
+granted telemetry_t:201 "telemetry reads the AI shared memory $AI_SHM" shm-r $AI_SHM
+granted devarm_t:200 "devarm opens its simulated plant $SIM_SHM"    shm    $SIM_SHM
 granted cell_t:204  "the cell keeper opens its own way in, $KEEP" open-w $KEEP
 granted telemetry_t:201 "telemetry passes sign-ins to $DOOR"      open-w $DOOR
 granted vision_t:205 "the camera AI writes reports to $CAM"       open-w $CAM
@@ -128,9 +134,15 @@ for t in aiload_t vision_t; do
 done
 refused aiload_t "aiload_t opens a UDP socket"       socket udp
 refused aiload_t "aiload_t opens $DOOR"              open-w $DOOR
+refused aiload_t:203 "aiload opens the control shared memory $SHM for writing" shm $SHM
+refused aiload_t:203 "aiload opens the simulated plant $SIM_SHM" shm-r $SIM_SHM
+refused telemetry_t:201 "telemetry opens the AI shared memory $AI_SHM for writing" shm $AI_SHM
+refused telemetry_t:201 "telemetry opens the simulated plant $SIM_SHM" shm-r $SIM_SHM
 refused vision_t:205 "the camera AI opens the list of people, $DOOR, for writing" open-w $DOOR
 refused vision_t:205 "the camera AI opens it for reading" open-r $DOOR
-refused vision_t:205 "the camera AI opens the controller's shared memory $SHM" shm $SHM
+refused vision_t:205 "the camera AI opens the controller's shared memory $SHM" shm-r $SHM
+refused vision_t:205 "the camera AI opens the AI shared memory $AI_SHM" shm-r $AI_SHM
+refused vision_t:205 "the camera AI opens the simulated plant $SIM_SHM" shm-r $SIM_SHM
 refused vision_t "vision_t attaches $CAM itself"     attach $CAM
 
 echo

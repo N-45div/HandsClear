@@ -29,7 +29,9 @@
 #include <sys/slog2.h>
 #endif   /* the pure-C tests (make check) also build on the host */
 
-#define SB_SHM_NAME     "/surgbot-v4"
+#define SB_SHM_NAME     "/surgbot-v5"
+#define SB_AI_SHM_NAME  "/surgbot-ai"
+#define SB_SIM_SHM_NAME "/surgbot-sim"
 #define SB_SAFETY_NAME  "surgbot_safety"
 #define SB_ARM_PATH     "/dev/surgarm"
 /* The cell keeper's own way into the driver. Nobody else may open it, and
@@ -138,7 +140,7 @@ typedef union {
 
 /* ---- shared memory ---- */
 #define SB_MAGIC      0x53424f54u   /* "SBOT" */
-#define SB_VERSION    4u
+#define SB_VERSION    5u
 #define SB_MISS_WIN   128u   /* safetymon deadline-miss window, periods */
 #define SB_LAT_BINS   12
 #define SB_RING       1024
@@ -205,24 +207,31 @@ typedef struct {
     uint32_t    miss_win_worst;      /* worst value seen while running */
     uint32_t    window_us;           /* heartbeat watchdog window */
 
-    /* ---- written by aiload ---- */
-    uint32_t    ai_threads;
-    volatile uint64_t ai_inferences;
-
     /* ---- commands from the host (written by telemetry) ---- */
     volatile int32_t  cmd_ai_threads;   /* 0..8 */
     volatile int32_t  cmd_unsafe_prio;  /* 1 = run controller at AI priority */
     volatile int32_t  cmd_filter_on;
     volatile int32_t  cmd_scale_pct;
     volatile uint32_t cmd_reset_seq;    /* increment to reset statistics */
-
-    /* The simulated plant survives a driver crash, like the board. */
-    uint32_t    sim_seq;
-    sb_joints_t sim_pose[2];
 } sb_shm_t;
 
+/* Written only by aiload, read by telemetry: keeps aiload read-only on SB_SHM_NAME. */
+typedef struct {
+    uint32_t          ai_threads;
+    volatile uint64_t ai_inferences;
+} sb_ai_shm_t;
+
+/* Written only by devarm (sim backend): survives a driver crash, isolated to uid 200. */
+typedef struct {
+    uint32_t    sim_seq;
+    sb_joints_t sim_pose[2];
+} sb_sim_shm_t;
+
 /* shm.c */
-sb_shm_t *sb_shm_open(void);
+sb_shm_t       *sb_shm_open(void);
+const sb_shm_t *sb_shm_open_ro(void);
+sb_ai_shm_t    *sb_ai_shm_open(int rw);
+sb_sim_shm_t   *sb_sim_shm_open(void);
 
 /* rt.c */
 uint64_t sb_now_ns(void);

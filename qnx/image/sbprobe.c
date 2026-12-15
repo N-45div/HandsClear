@@ -5,6 +5,7 @@
  *   sbprobe open-w  PATH    open(PATH, O_WRONLY)
  *   sbprobe attach  PATH    put a channel of our own on PATH (resource manager)
  *   sbprobe shm     NAME    shm_open(NAME, O_RDWR), no create
+ *   sbprobe shm-r   NAME    shm_open(NAME, O_RDONLY), no create
  *   sbprobe name    NAME    name_open(NAME): connect to a name_attach() server
  *   sbprobe socket  udp     socket(AF_INET, SOCK_DGRAM): reach the network stack
  *   sbprobe prio    N       give this thread FIFO priority N
@@ -68,7 +69,7 @@ static int try_attach(const char *path)
 int main(int argc, char **argv)
 {
     if (argc != 3) {
-        fprintf(stderr, "usage: %s open-r|open-w|attach|shm|name|socket|prio|spawn TARGET\n",
+        fprintf(stderr, "usage: %s open-r|open-w|attach|shm|shm-r|name|socket|prio|spawn TARGET\n",
                 argv[0]);
         return 2;
     }
@@ -84,6 +85,8 @@ int main(int argc, char **argv)
         rc = try_attach(target);
     } else if (strcmp(op, "shm") == 0) {
         rc = shm_open(target, O_RDWR, 0);
+    } else if (strcmp(op, "shm-r") == 0) {
+        rc = shm_open(target, O_RDONLY, 0);
     } else if (strcmp(op, "name") == 0) {
         rc = name_open(target, 0);
     } else if (strcmp(op, "socket") == 0) {

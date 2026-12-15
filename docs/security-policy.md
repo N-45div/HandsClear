@@ -1,6 +1,6 @@
-# SurgBot on a secure QNX image
+# Hands Clear on a secure QNX image
 
-SurgBot is a hackathon demonstrator, not a safety-rated system. This page says what
+Hands Clear (internal package name: SurgBot) is a hackathon demonstrator, not a safety-rated system. This page says what
 the operating system enforces on the secure image, what only our own code
 enforces, and what nothing enforces. Every statement in the first section is a
 line of `qnx/image/check.sh`, run on the image.
@@ -31,7 +31,7 @@ differences:
 | safetymon | `safetymon_t` | 201 | the arm driver, its name `surgbot_safety`, priority up to 70, starting the controller |
 | armctl | `armctl_t` | 201 | the arm driver, the monitor's name, priority up to 70; the monitor starts it with `-C`, the two points of the block cycle |
 | telemetry | `telemetry_t` | 201 | the arm driver (to stop the arm), `/dev/cell` (to pass sign-ins on), UDP sockets |
-| aiload | `aiload_t` | 203 | the system log, locking its memory (the shared memory is by POSIX group, not by type) |
+| aiload | `aiload_t` | 203 | the system log, locking its memory; reads `/surgbot-v5` (mode 640, 201:203) and writes only its own `/surgbot-ai` (mode 640, 203:201) |
 | vcpu_spin | `vcpu_spin_t` | 202 | the system log |
 
 The policy is two files in `qnx/image`: `surgbot.policy`, written by hand, for
@@ -62,6 +62,7 @@ from the type and not from the probe or from a file permission.
   controller nor telemetry can say that the cell is clear.
 - The real stack runs under these rules: each program has the type and user of
   the table, and the driver hears the controller, the monitor and the cell keeper.
+- **Shared memory isolation.** `/surgbot-v5` belongs to the control user (201), group 203, mode `640`: `aiload` can read the requested worker count and is refused write access, so it cannot alter controller commands, flags, or PIDs. `aiload` writes only its own counters in `/surgbot-ai` (203:201, mode `640`, read-only to `telemetry`). The simulated plant lives in `/surgbot-sim` (200:200, mode `600`), private to `devarm`, so a restarted driver always keeps access and no other process can touch it. `vision` (205) cannot open any of the three.
 - **The history.** The diary's user (206) may open `/dev/surgarm` and `/dev/cell` for
   reading, by an ACL on those two paths, and its only question there copies the last
   events and changes nothing. It is not in the control group (201): it is refused
@@ -134,11 +135,6 @@ network the AI's computer is on.
   "clear" reports and stop commands. They cannot start the real arm: its start
   button is wired to the arm board.
 
-- **The shared memory `/surgbot-v4`.** One object that the control user and the
-  AI group can both write. An AI process can change what the controller and
-  telemetry read there (filter, scale, the demo flags, the controller's process
-  id that telemetry signals). The fix is in the C code: a part the AI can only
-  read and a separate part it can write.
 - **Priorities up to 63.** On QNX they need no privilege, so the policy does
   not keep an AI process below the controller (60); `check.sh` shows this as a
   gap. aiload asks for 10 of its own accord. The monitor (70) is out of reach
