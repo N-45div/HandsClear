@@ -82,11 +82,15 @@ python3 host/dashboard/server.py    # the cell screen: http://localhost:8080
 6. **Sign out**, then press START.
 
 The camera AI, the secure image, the real arm and all tests are in
-[docs/build.md](docs/build.md).
+[docs/build.md](docs/build.md). The timing and fault-injection dashboard is at
+<http://localhost:8080/engineering>, AI-agent job pre-flight and live containment
+verification is in [host/tools/verify_job.py](host/tools/verify_job.py) (with sample
+jobs in [examples/jobs](examples/jobs)), and a standalone QNX resource-manager
+codelab extracted from this lock is in [docs/codelab](docs/codelab/README.md).
 
 | | |
 |---|---|
-| Hackathon category | Robotics & Medical (QNX Global Hackathon) |
+| Hackathon category | Low-level Software (QNX Global Hackathon) |
 | Operating system | QNX OS 8.0 (QNX SDP 8.0) |
 | Target | x86_64 virtual machine on QEMU, built with `mkqnximage` |
 | Toolchain | `qcc` from SDP 8.0 (GCC 12), `-Vgcc_ntox86_64` |

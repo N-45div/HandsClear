@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "kind": "block_carry",
+  "points_mm": [[260, -120], [260, 120]],
+  "pick_mm": 40,
+  "carry_mm": 90,
+  "speed_mm_s": 20
+}

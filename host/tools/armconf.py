@@ -112,6 +112,60 @@ def suggest(links, limits, q90, invert, pick=None):
 REST_GRIP = 90      # the servo angle of the jaws at the rest pose (sbproto.h HOME)
 REST_SPARE = 2     # degrees the rest angle must stay inside the marked range
 
+CONF_COUNTS = {
+    "SB_LINKS": 3,
+    "INVERT": 1,
+    "Q90": 3,
+    "GRIP": 2,
+    "SB_LIMITS": 6,
+    "POINTS": 4,
+    "PICK": 1,
+    "CARRY": 1,
+    "SPEED": 1,
+}
+
+
+def parse_arm_conf(path):
+    """Non-executing parser for arm.conf. Rejects shell syntax or bad numbers."""
+    out = {}
+    with open(path, "r", encoding="utf-8") as f:
+        for lineno, raw in enumerate(f, 1):
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            if "=" not in line:
+                raise ValueError(f"{path}:{lineno}: expected KEY=VALUE")
+            key, val = line.split("=", 1)
+            key, val = key.strip(), val.strip()
+            if key not in CONF_COUNTS:
+                raise ValueError(f"{path}:{lineno}: unsupported key {key!r}")
+            if key in out:
+                raise ValueError(f"{path}:{lineno}: duplicate key {key!r}")
+            parts = val.split(",")
+            if len(parts) != CONF_COUNTS[key]:
+                raise ValueError(
+                    f"{path}:{lineno}: {key} expects {CONF_COUNTS[key]} numbers, got {len(parts)}"
+                )
+            nums = []
+            for p in parts:
+                try:
+                    v = float(p)
+                except ValueError as exc:
+                    raise ValueError(f"{path}:{lineno}: non-numeric value {p!r} in {key}") from exc
+                if not math.isfinite(v):
+                    raise ValueError(f"{path}:{lineno}: non-finite value in {key}")
+                nums.append(v)
+            if key == "INVERT":
+                iv = int(nums[0])
+                if iv != nums[0] or not (0 <= iv <= 7):
+                    raise ValueError(f"{path}:{lineno}: INVERT must be an integer 0..7")
+                out[key] = iv
+            elif CONF_COUNTS[key] == 1:
+                out[key] = nums[0]
+            else:
+                out[key] = nums
+    return out
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
