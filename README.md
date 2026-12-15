@@ -98,6 +98,8 @@ codelab extracted from this lock is in [docs/codelab](docs/codelab/README.md).
 
 ## How it works
 
+![Hands Clear QNX 8.0 Authority and Isolation Architecture](docs/images/hands_clear_architecture.png)
+
 ```mermaid
 flowchart LR
     PHONE["phones<br/>sign in, sign out"]
