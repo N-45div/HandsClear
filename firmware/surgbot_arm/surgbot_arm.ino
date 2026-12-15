@@ -48,7 +48,7 @@ static const int JOG_STEP = 2;       /* local jog at full stick = 20 deg/s, butt
  * 40 degrees down (see host/tests/armlink_test.py). */
 static const int16_t JOG_SPAN[SBP_NSERVO] = { 500, 300, 400, 400 };
 static const uint32_t PARK_STEP_MS = 400;   /* one servo comes up per step */
-static const int JOY_DEAD = 80;      /* of 1000 */
+static const int JOY_DEAD = 130;     /* of 1000 (covers KY-023 spring backlash) */
 static const int JOY_CENTER_TOL = 500;    /* ADC counts around mid-scale */
 static const int ESTOP_CLEAR_TICKS = 5;   /* switch must be closed 50 ms */
 

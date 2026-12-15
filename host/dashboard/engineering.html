@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SurgBot - QNX surgical robotics demonstrator</title>
+<title>Hands Clear — engineering &amp; timing view (QNX 8.0)</title>
 <style>
 .viz-root {
   color-scheme: light;
@@ -113,8 +113,8 @@ footer { margin-top: 10px; color: var(--text-secondary); font-size: 12px; }
 <div class="viz-root">
   <header>
     <div>
-      <h1>SurgBot - teleoperated instrument arm on QNX 8.0</h1>
-      <div class="sub">1 kHz control loop · tremor filter · motion scaling · no-go zone · independent safety monitor</div>
+      <h1>Hands Clear — engineering &amp; timing view on QNX 8.0</h1>
+      <div class="sub">1 kHz control loop · tremor filter · motion scaling · no-go zone · independent safety monitor · <a href="/" style="color:inherit">Cell screen</a></div>
     </div>
     <div class="spacer"></div>
     <span id="stale">⚠ no telemetry</span>
@@ -211,7 +211,7 @@ footer { margin-top: 10px; color: var(--text-secondary); font-size: 12px; }
 // ---------- geometry (keep in sync with qnx/common/kin.c sb_geom_default) ----------
 const GEOM = { base_h: 55, l1: 110, l2: 120 };   // Bench Robotics arm: shoulder, elbow + gripper tip
 const WIN_CYCLES = 10, LAT_WINDOWS = 1000, HAND_WINDOWS = 150, TRAIL = 60;   // trail: 2 s at 30 Hz
-const HOLD_ESTOP = 1, HOLD_SAFETY = 2, HOLD_LINK = 4;
+const HOLD_ESTOP = 1, HOLD_SAFETY = 2, HOLD_LINK = 4, HOLD_REARM = 8, HOLD_PEOPLE = 16, HOLD_CAMERA = 32;
 
 // ---------- state ----------
 const wins = [];            // {lmax, lavg, hx, tx, miss, hold}
@@ -297,15 +297,30 @@ function onFrame(d) {
 }
 let last_rate = null, last_ai = null;
 
+function holdLabel(h) {
+  if (typeof h !== "number") return "ARM HELD — UNKNOWN";
+  if (h === HOLD_REARM) return "READY — WAITING FOR START";
+  const parts = [];
+  if (h & HOLD_ESTOP) parts.push("E-STOP");
+  if (h & HOLD_LINK) parts.push("LINK LOST");
+  if (h & HOLD_PEOPLE) parts.push("PEOPLE INSIDE");
+  if (h & HOLD_CAMERA) parts.push("CAMERA VETO");
+  if (h & HOLD_SAFETY) parts.push("SAFETY MONITOR");
+  if (h & HOLD_REARM) parts.push("REARM");
+  const known = HOLD_ESTOP | HOLD_LINK | HOLD_PEOPLE | HOLD_CAMERA | HOLD_SAFETY | HOLD_REARM;
+  if (h & ~known) parts.push("HOLD 0x" + (h & ~known).toString(16));
+  return parts.length ? "ARM HELD — " + parts.join(" + ") : "ARM HELD";
+}
+
 function updateText() {
   if (!last) return;
   const c = last.ctl, s = last.safe;
-  const st = $("state"), estop = c.hold & HOLD_ESTOP, held = c.hold !== 0;
+  const st = $("state"), h = c.driver === false ? 0 : (c.hold || 0), held = c.driver === false || h !== 0;
   st.className = held ? "held" : (s.state === 1 ? "ok" : "");
   $("stateIcon").textContent = held ? "⛔" : (s.state === 1 ? "✔" : "…");
-  $("stateText").textContent = estop ? "E-STOP - arm frozen" : held ? "ARM HELD by safety monitor"
+  $("stateText").textContent = c.driver === false ? "NO DRIVER" : held ? holdLabel(h)
                               : s.state === 1 ? "ARM LIVE" : "starting";
-  $("why").textContent = held && !estop && s.why ? "· " + s.why : (held ? "" : `· controller prio ${c.prio}`);
+  $("why").textContent = (h & HOLD_SAFETY) && s.why ? "· " + s.why : (held ? "" : `· controller prio ${c.prio}`);
 
   const pressed = (sel, attr, val) => document.querySelectorAll(sel).forEach(b => b.setAttribute("aria-pressed", String(b.dataset[attr] === String(val))));
   pressed("#aiSeg button", "ai", last.ai.req);
